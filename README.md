@@ -13,6 +13,10 @@ Upstream's own documentation follows below the fork notes.
   everyone can share the narrator's voice with a per-character **pitch shift**. Casts are saved as
   `.cast.json`. In the GUI it's the **🎭 Characters & Voices…** dialog; on the command line,
   `--scan`, `--cast FILE|auto` and `--single-voice`.
+- **Online character lookup (optional).** **🌐 Look up online** in the cast dialog (or `--lookup`
+  on the command line) checks the book's fan wiki and Wikipedia to fix sex and age guesses, merge
+  names that are the same person, add a short description of each character and find characters
+  the scan missed ([details](#online-character-lookup)).
 - **Voice blending.** A character's voice can be a mix of two Kokoro voices (for example 60%
   `bm_george` + 40% `bm_lewis`), set with **Blend with** and a slider in the GUI or as
   `"bm_george:60+bm_lewis:40"` in the cast file. Auto-casting uses blends once the plain voices run
@@ -285,3 +289,30 @@ capitalised mentions; sex from titles, common first names and nearby pronouns; a
 pronoun, "the old man said", or the back-and-forth of a conversation. Unattributed lines are read
 by the narrator. Pitch shifting asks Kokoro to speak slower and then resamples the audio, so the
 length stays the same with no extra dependencies.
+
+### Online character lookup
+
+The scan only knows what the text says, so it can get a character's sex or age wrong, and it can't
+tell that a false name belongs to someone else (Sansa Stark goes by "Alayne" in *A Feast for
+Crows*). If you want, audiblez can check the internet:
+
+- **GUI:** scan first, then press **🌐 Look up online** in **Characters & Voices**. Check the title,
+  series and author it will search for. If it doesn't find the right wiki by itself, type one in
+  the **Wiki** field (for example `iceandfire.fandom.com`).
+- **Command line:** add `--lookup` to `--scan` or `--cast auto`, or `--lookup iceandfire.fandom.com`
+  to name the wiki. `--lookup-refresh` ignores saved results.
+
+It searches a Fandom wiki for the book or series, found from the title and series name, and
+Wikipedia's "List of … characters" page or the novel's own "Characters" section. It uses their
+public APIs, so you don't need an account or a key. Only the title, series, author and character
+names are sent. What it does with the results:
+
+- It corrects sex and age where the scan only guessed. Anything you set yourself is never changed.
+- It merges two scanned names that the wiki says are one person, and adds other names the wiki
+  lists when they appear in the book.
+- It shows a short description of each character under **About**, with a link to the wiki page.
+- It adds characters the scan missed if they are mentioned at least 5 times.
+- It picks voices again for characters whose sex or age changed.
+
+The results are saved next to the book as `<book>.characters-online.json`, so the next lookup is
+instant and works offline. Nothing goes online unless you press the button or pass `--lookup`.
