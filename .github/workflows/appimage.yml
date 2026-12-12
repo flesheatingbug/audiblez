@@ -1,7 +1,11 @@
 name: AppImage
 run-name: Build AppImage ${{ github.ref_name }}
+# Releases are automatic: when a push to main carries a version (audiblez/__init__.py
+# __version__) that has no tag yet, this builds the AppImage and publishes release
+# v<version> with it, marked latest. Notes come from packaging/release-notes/v<version>.md.
 on:
   push:
+    branches: [ main ]
     tags: [ 'v*' ]
   release:
     types: [ published ]
@@ -10,36 +14,61 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to attach the AppImage to (created as a pre-release if missing; leave empty to only build)'
+        description: 'Release tag to attach the AppImage to (created if missing; leave empty to only build)'
         required: false
 permissions:
   contents: write
 concurrency:
-  # A release made in the web UI fires both the release and the tag push; build once.
   group: appimage-${{ inputs.tag || github.ref_name }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 jobs:
   appimage:
     runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      - name: Decide what to do
+        id: plan
+        run: |
+          VERSION=$(sed -n 's/^__version__ = "\(.*\)".*/\1/p' audiblez/__init__.py | head -n1)
+          MODE=build; TAG=""
+          if [ "${{ github.event_name }}" = push ] && [ "${{ github.ref }}" = refs/heads/main ]; then
+            TAG="v$VERSION"
+            if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+              MODE=skip; echo "$TAG already released, nothing to do."
+            else
+              MODE=new-release
+            fi
+          elif [ -n "${{ inputs.tag }}" ]; then TAG="${{ inputs.tag }}"; MODE=attach
+          elif [ "${{ github.event_name }}" = release ] || [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            TAG="${{ github.ref_name }}"; MODE=attach
+          fi
+          [ -n "$TAG" ] && VERSION="${TAG#v}" || VERSION="dev-${GITHUB_SHA::7}"
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"; echo "tag=$TAG" >> "$GITHUB_OUTPUT"; echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "mode=$MODE tag=$TAG version=$VERSION"
       - name: Build
-        run: |
-          TAG="${{ inputs.tag || (startsWith(github.ref, 'refs/tags/') && github.ref_name) || '' }}"
-          VERSION="${TAG#v}" ; [ -n "$VERSION" ] || VERSION="dev-${GITHUB_SHA::7}"
-          VERSION="$VERSION" packaging/appimage/build.sh
+        if: steps.plan.outputs.mode != 'skip'
+        run: VERSION="${{ steps.plan.outputs.version }}" packaging/appimage/build.sh
       - name: Smoke test
-        run: |
-          APPIMAGE_EXTRACT_AND_RUN=1 dist/*.AppImage --help
+        if: steps.plan.outputs.mode != 'skip'
+        run: APPIMAGE_EXTRACT_AND_RUN=1 dist/*.AppImage --help
       - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.mode != 'skip'
         with:
           name: appimage
           path: dist/*.AppImage
-      - name: Attach to release
-        if: inputs.tag != '' || startsWith(github.ref, 'refs/tags/')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+      - name: Publish new release
+        if: steps.plan.outputs.mode == 'new-release'
         run: |
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "Audiblez $TAG" --notes "Linux AppImage build."
+          TAG="${{ steps.plan.outputs.tag }}"
+          NOTES="packaging/release-notes/$TAG.md"
+          [ -f "$NOTES" ] || { printf 'Linux AppImage build of %s.\n' "$TAG" > /tmp/notes.md; NOTES=/tmp/notes.md; }
+          gh release create "$TAG" dist/*.AppImage --target "$GITHUB_SHA" --latest \
+            --title "Audiblez ${TAG#v}" --notes-file "$NOTES"
+      - name: Attach to existing release
+        if: steps.plan.outputs.mode == 'attach'
+        run: |
+          TAG="${{ steps.plan.outputs.tag }}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --title "Audiblez ${TAG#v}" --notes "Linux AppImage build."
           gh release upload "$TAG" dist/*.AppImage --clobber
