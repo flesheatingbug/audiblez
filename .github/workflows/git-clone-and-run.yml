@@ -1,6 +1,10 @@
 name: Git clone and run
 run-name: Git clone and run
-on: [ push, pull_request ]
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
 jobs:
   linux-git-clone-and-run:
     runs-on: ubuntu-latest
@@ -25,6 +29,9 @@ jobs:
   #      - name: run unit-tests (unittest classes in /test)
   #        run:  poetry run python -m unittest discover test
   windows-git-clone-and-run:
+    # Upstream's Windows job never installs ffmpeg or espeak-ng and fails on every commit;
+    # this fork ships for Linux, so it only runs when started by hand.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v3
