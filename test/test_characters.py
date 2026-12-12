@@ -82,6 +82,13 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(again.mode, 'pitch')
         self.assertEqual(again.characters['Toby'].age, 'child')
 
+    def test_descriptor_without_adjective(self):
+        # "the man said" has no adjective; this used to crash the scan
+        text = 'Mr. Hartley sat down. He was tired.\n"Leave me be," the man said.\n"Fine," said Clara.'
+        casting = build_casting([STORY, text])
+        lines = {s.text: s.speaker for s in split_dialogue(text, casting) if s.is_dialogue}
+        self.assertEqual(lines['Leave me be,'], 'Mr. Hartley')
+
     def test_empty_text(self):
         self.assertEqual(scan_characters(['']), [])
 

@@ -549,7 +549,10 @@ def split_dialogue(text, casting: Casting):
 def _match_descriptor(adj, noun, casting):
     """'the old man' -> the only elderly/adult male character, etc."""
     sex = 'female' if noun in ('woman', 'girl', 'lady') else 'male' if noun in ('man', 'boy', 'gentleman', 'lad') else None
-    ages = {'boy': ['child', 'young adult'], 'girl': ['child', 'young adult'], 'child': ['child'], 'lad': ['child', 'young adult']}.get(noun)
+    grown = ['adult', 'elderly', 'young adult']
+    ages = {'boy': ['child', 'young adult'], 'girl': ['child', 'young adult'], 'child': ['child'],
+            'lad': ['child', 'young adult'], 'man': grown, 'woman': grown, 'lady': grown,
+            'gentleman': grown}.get(noun)
     if adj in ('old', 'elderly', 'older'):
         ages = ['elderly', 'adult']
     elif adj in ('young', 'younger', 'little'):
@@ -573,7 +576,7 @@ def _speaker_from_tags(narration, casting, last_mentioned):
                 return ch.name
     m = DESCRIPTOR_SAID_RE.search(narration)
     if m:
-        ch = _match_descriptor(m.group(1).lower(), m.group(2).lower(), casting)
+        ch = _match_descriptor((m.group(1) or "").lower(), (m.group(2) or "").lower(), casting)
         if ch:
             return ch.name
     m = PRONOUN_SAID_RE.search(narration.strip())

@@ -214,9 +214,15 @@ class CastDialog(wx.Dialog):
                 'Scanning replaces the current character list. Continue?',
                 'Scan again?', wx.YES_NO) != wx.YES:
             return
-        with wx.BusyInfo('Scanning the book for characters…'):
-            mode = 'pitch' if self.mode_pitch.GetValue() else 'voices'
-            new = build_casting(texts, narrator_voice=self.casting.narrator_voice, mode=mode)
+        mode = 'pitch' if self.mode_pitch.GetValue() else 'voices'
+        try:
+            with wx.BusyInfo('Scanning the book for characters…'):
+                new = build_casting(texts, narrator_voice=self.casting.narrator_voice, mode=mode)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            wx.MessageBox(f'Scanning failed: {e}\n\nThe full error is in the terminal.', 'Scan failed')
+            return
         self.casting = new
         self.current = None
         self.set_editor_enabled(False)
