@@ -13,6 +13,10 @@ Upstream's own documentation follows below the fork notes.
   everyone can share the narrator's voice with a per-character **pitch shift**. Casts are saved as
   `.cast.json`. In the GUI it's the **🎭 Characters & Voices…** dialog; on the command line,
   `--scan`, `--cast FILE|auto` and `--single-voice`.
+- **Voice blending.** A character's voice can be a mix of two Kokoro voices (for example 60%
+  `bm_george` + 40% `bm_lewis`), set with **Blend with** and a slider in the GUI or as
+  `"bm_george:60+bm_lewis:40"` in the cast file. Auto-casting uses blends once the plain voices run
+  out, so large casts still sound distinct.
 - **Name pronunciations.** A per-book list (`Name = sounds like`) fixes how names are said, editable
   in the GUI with a 🔊 button to hear each one in that character's voice
   ([details](#custom-name-pronunciations)).
