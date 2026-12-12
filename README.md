@@ -50,8 +50,12 @@ chmod +x Audiblez-*-x86_64.AppImage
 
 - The Kokoro model (about 330 MB) downloads on first use.
 - It needs FUSE 2 (`sudo pacman -S fuse2` on Arch), or run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
-- It runs on the CPU only (`--cuda` does nothing), using half your cores. Set `AUDIBLEZ_THREADS=N`
-  to change that.
+- It runs on the CPU by default, using half your cores (`AUDIBLEZ_THREADS=N` changes that).
+- **NVIDIA GPU:** click **Enable GPU…** (or the **GPU** menu) once. It downloads CUDA PyTorch (about
+  3 GB, 5 GB installed) into `~/.local/share/audiblez/gpu-torch`, and from the next start the GPU is
+  used whenever an NVIDIA driver is loaded, falling back to the CPU otherwise. From a terminal:
+  `./Audiblez-*.AppImage gpu install` (also `gpu status` and `gpu remove`). `AUDIBLEZ_GPU=0` forces
+  the CPU. Drivers older than 580 get the CUDA 12.6 build.
 - If your PC crashes or reboots during synthesis, your CPU may be unstable under AVX-512 load
   (often from PBO/Curve Optimizer or undervolt tuning). `AUDIBLEZ_SAFE_CPU=1` uses AVX2 instead.
 - Build it yourself with `packaging/appimage/build.sh`. See [packaging/appimage](packaging/appimage/README.md).

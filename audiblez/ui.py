@@ -78,6 +78,8 @@ class MainWindow(wx.Frame):
         menubar.Append(file_menu, "&File")
         from audiblez import updater
         updater.add_help_menu(self, menubar)
+        from audiblez import gpu
+        gpu.add_menu(self, menubar)
         self.SetMenuBar(menubar)
 
     def on_core_started(self, event):
@@ -345,6 +347,12 @@ class MainWindow(wx.Frame):
         engine_radio_panel.SetSizer(engine_radio_panel_sizer)
         engine_radio_panel_sizer.Add(cpu_radio, 0, wx.ALL, 5)
         engine_radio_panel_sizer.Add(cuda_radio, 0, wx.ALL, 5)
+        from audiblez import gpu
+        if gpu.should_offer():
+            enable_gpu = wx.Button(engine_radio_panel, label="Enable GPU…")
+            enable_gpu.SetToolTip("Download CUDA PyTorch (about 3 GB) so the NVIDIA GPU can be used")
+            enable_gpu.Bind(wx.EVT_BUTTON, lambda event: gpu.enable_dialog(self))
+            engine_radio_panel_sizer.Add(enable_gpu, 0, wx.ALL, 5)
         cpu_radio.Bind(wx.EVT_RADIOBUTTON, lambda event: torch.set_default_device('cpu'))
         cuda_radio.Bind(wx.EVT_RADIOBUTTON, lambda event: torch.set_default_device('cuda'))
 
