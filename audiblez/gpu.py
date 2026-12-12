@@ -179,10 +179,10 @@ def status_text():
 
 # --- GUI ----------------------------------------------------------------------------------------
 
-def add_menu(frame, menubar):
-    """A GPU menu: status, enable (download) and remove. Only shown in the AppImage."""
+def build_menu(frame):
+    """A GPU menu: status, enable (download) and remove. Only in the AppImage, else None."""
     if not in_appimage():
-        return
+        return None
     import wx
     menu = wx.Menu()
     enable = menu.Append(wx.ID_ANY, f'&Enable GPU (download CUDA, about {APPROX_DOWNLOAD_GB} GB)…')
@@ -200,7 +200,13 @@ def add_menu(frame, menubar):
             remove_item.Enable(False)
             enable.Enable(True)
     frame.Bind(wx.EVT_MENU, on_remove, remove_item)
-    menubar.Append(menu, '&GPU')
+    return menu
+
+
+def add_menu(frame, menubar):
+    menu = build_menu(frame)
+    if menu is not None:
+        menubar.Append(menu, '&GPU')
 
 
 def should_offer():

@@ -9,6 +9,7 @@ import wx.grid
 
 from audiblez import pronunciation
 from audiblez.pronunciation import Pronunciation
+from audiblez import theme
 
 HELP = ('Write how each name should sound. Use a respelling such as "her-MY-oh-nee" (CAPITALS for the '
         'stressed part help), or phonemes between slashes such as "/kˈOkəɹO/" for English voices.\n'
@@ -18,47 +19,77 @@ HELP = ('Write how each name should sound. Use a respelling such as "her-MY-oh-n
 
 class PronunciationDialog(wx.Dialog):
     def __init__(self, parent, entries, book_path, get_voice, get_speed):
-        super().__init__(parent, title='Name Pronunciations', size=(720, 520),
+        super().__init__(parent, title='Name Pronunciations', size=(760, 600),
                          style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self.book_path = book_path
         self.get_voice = get_voice
         self.get_speed = get_speed
         self.test_thread = None
 
+        self.SetBackgroundColour(theme.BG)
+        pad = theme.PAD
         sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(sizer)
 
-        help_text = wx.StaticText(self, label=HELP)
+        sizer.Add(theme.label(self, 'Pronunciations', 13, weight=wx.FONTWEIGHT_MEDIUM), 0,
+                  wx.LEFT | wx.RIGHT | wx.TOP, pad)
+        help_text = theme.label(self, HELP, 9, theme.TEXT_MUTED)
         help_text.Wrap(680)
-        sizer.Add(help_text, 0, wx.ALL, 8)
+        sizer.Add(help_text, 0, wx.ALL, pad)
+        sizer.Add(theme.Divider(self), 0, wx.EXPAND)
 
-        self.grid = wx.grid.Grid(self)
+        self.grid = wx.grid.Grid(self, style=wx.BORDER_NONE)
         self.grid.CreateGrid(0, 2)
         self.grid.SetColLabelValue(0, 'Name in the book')
         self.grid.SetColLabelValue(1, 'Sounds like')
         self.grid.SetColSize(0, 220)
         self.grid.SetColSize(1, 340)
         self.grid.SetRowLabelSize(40)
+        self.grid.SetDefaultRowSize(30)
+        self.grid.SetColLabelSize(30)
+        self.grid.SetBackgroundColour(theme.BG)
+        self.grid.SetDefaultCellBackgroundColour(theme.BG_INPUT)
+        self.grid.SetDefaultCellTextColour(theme.TEXT)
+        self.grid.SetDefaultCellFont(theme.font(10))
+        self.grid.SetDefaultCellAlignment(wx.ALIGN_LEFT, wx.ALIGN_CENTRE)
+        self.grid.SetGridLineColour(theme.BORDER)
+        self.grid.SetLabelBackgroundColour(theme.BG_ALT)
+        self.grid.SetLabelTextColour(theme.TEXT_MUTED)
+        self.grid.SetLabelFont(theme.font(9, weight=wx.FONTWEIGHT_MEDIUM))
+        self.grid.SetCellHighlightColour(theme.ACCENT)
+        self.grid.SetSelectionBackground(theme.BG_SELECTED)
+        self.grid.SetSelectionForeground(theme.TEXT)
+        self.grid.GetGridWindow().SetBackgroundColour(theme.BG)
         for e in entries:
             self._append_row(e.word, e.sounds_like)
         if not entries:
             self._append_row('', '')
-        sizer.Add(self.grid, 1, wx.ALL | wx.EXPAND, 8)
+        sizer.Add(self.grid, 1, wx.ALL | wx.EXPAND, pad)
 
         buttons = wx.BoxSizer(wx.HORIZONTAL)
-        for label, handler in [('➕ Add', self.on_add), ('➖ Remove', self.on_remove),
-                               ('🔊 Test selected', self.on_test),
-                               ('📂 Import…', self.on_import), ('💾 Export…', self.on_export)]:
-            b = wx.Button(self, label=label)
+        for label, kind, icon, handler in [('Add', 'secondary', 'plus', self.on_add),
+                                           ('Remove', 'danger', None, self.on_remove),
+                                           ('Test selected', 'secondary', 'speaker', self.on_test),
+                                           ('Import…', 'ghost', None, self.on_import),
+                                           ('Export…', 'ghost', None, self.on_export)]:
+            b = theme.Button(self, label, kind=kind, icon=icon)
             b.Bind(wx.EVT_BUTTON, handler)
-            buttons.Add(b, 0, wx.ALL, 4)
-            if label.startswith('🔊'):
+            buttons.Add(b, 0, wx.RIGHT, 8)
+            if label.startswith('Test'):
                 self.test_button = b
-        sizer.Add(buttons, 0, wx.ALL, 4)
+        sizer.Add(buttons, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, pad)
 
-        sizer.Add(self.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL), 0, wx.ALL | wx.ALIGN_RIGHT, 8)
+        sizer.Add(theme.Divider(self), 0, wx.EXPAND)
+        footer = wx.BoxSizer(wx.HORIZONTAL)
+        footer.AddStretchSpacer()
+        cancel = theme.Button(self, 'Cancel', id=wx.ID_CANCEL)
+        cancel.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_CANCEL))
+        ok = theme.Button(self, 'Save names', kind='primary', id=wx.ID_OK)
+        ok.Bind(wx.EVT_BUTTON, self.on_ok)
+        footer.Add(cancel, 0, wx.RIGHT, 8)
+        footer.Add(ok, 0)
+        sizer.Add(footer, 0, wx.ALL | wx.EXPAND, pad)
         self.entries_on_ok = []
-        self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
 
     def on_ok(self, event):
         # Commit the cell being typed in *before* the dialog closes; otherwise the last edit
@@ -66,7 +97,7 @@ class PronunciationDialog(wx.Dialog):
         if self.grid.IsCellEditControlEnabled():
             self.grid.DisableCellEditControl()
         self.entries_on_ok = self.get_entries()
-        event.Skip()
+        self.EndModal(wx.ID_OK)
 
     def _append_row(self, word, sounds_like):
         self.grid.AppendRows(1)

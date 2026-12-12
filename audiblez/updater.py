@@ -152,9 +152,9 @@ def save_settings(settings):
 
 # --- GUI ----------------------------------------------------------------------------------------
 
-def add_help_menu(frame, menubar):
+def add_update_items(frame, menu):
+    """'Check for updates…', 'Check automatically' and the version, appended to an existing menu."""
     import wx
-    menu = wx.Menu()
     check = menu.Append(wx.ID_ANY, 'Check for &updates…')
     frame.Bind(wx.EVT_MENU, lambda e: check_now(frame, quiet=False), check)
     settings = load_settings()
@@ -166,9 +166,14 @@ def add_help_menu(frame, menubar):
         s['auto_check'] = auto.IsChecked()
         save_settings(s)
     frame.Bind(wx.EVT_MENU, toggle, auto)
-    menu.AppendSeparator()
     about = menu.Append(wx.ID_ANY, f'Version {current_version()}')
     about.Enable(False)
+
+
+def add_help_menu(frame, menubar):
+    import wx
+    menu = wx.Menu()
+    add_update_items(frame, menu)
     menubar.Append(menu, '&Help')
 
 
