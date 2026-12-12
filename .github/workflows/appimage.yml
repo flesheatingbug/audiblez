@@ -5,6 +5,8 @@ on:
     tags: [ 'v*' ]
   release:
     types: [ published ]
+  pull_request:
+    paths: [ 'packaging/appimage/**', '.github/workflows/appimage.yml' ]
   workflow_dispatch:
     inputs:
       tag:
