@@ -30,7 +30,8 @@ def cli_main():
     parser.add_argument('-n', '--pronunciations', default=None, metavar='FILE',
                         help='Pronunciation list, one "Name = sounds like" per line '
                              '(default: <book>.pronunciations.txt next to the epub, if present)')
-    parser.add_argument('-o', '--output', default='.', help='Output folder for the audiobook and temporary files', metavar='FOLDER')
+    parser.add_argument('-o', '--output', default=None, metavar='FOLDER',
+                        help='Output folder for the audiobook and temporary files (default: the folder the epub is in)')
     parser.add_argument('--scan', default=False, action='store_true',
                         help='Scan the book for characters, guess sex and age, auto-assign voices, '
                              'write <book>.cast.json and exit')
@@ -49,6 +50,10 @@ def cli_main():
         parser.print_help(sys.stderr)
         sys.exit(1)
     args = parser.parse_args()
+    if args.output is None:
+        import os
+        folder = os.path.dirname(os.path.abspath(args.epub_file_path))
+        args.output = folder if os.access(folder, os.W_OK) else '.'
 
     mode = 'pitch' if args.single_voice else 'voices'
 
@@ -57,7 +62,7 @@ def cli_main():
         from audiblez.core import print_casting
         casting = scan_book(args.epub_file_path, narrator_voice=args.voice, mode=mode)
         run_lookup(args, casting)
-        out = default_cast_path(args.epub_file_path, args.output if args.output != '.' else None)
+        out = default_cast_path(args.epub_file_path, args.output)
         casting.save(out)
         print_casting(casting)
         print(f'\nSex and age marked with "?" are guesses. Edit {out} and run:\n'

@@ -33,6 +33,15 @@ EVENTS = {
 border = 5
 
 
+def default_output_folder(book_path):
+    """Save the audiobook next to the epub, unless that folder can't be written to."""
+    if book_path:
+        folder = os.path.dirname(os.path.abspath(book_path))
+        if os.access(folder, os.W_OK):
+            return folder
+    return os.path.abspath('.')
+
+
 class MainWindow(wx.Frame):
     def __init__(self, parent, title):
         screen_width, screen_h = wx.GetDisplaySize()
@@ -379,7 +388,8 @@ class MainWindow(wx.Frame):
 
         # Add file dialog selector to select output folder
         output_folder_label = wx.StaticText(panel, label="Output Folder:")
-        self.output_folder_text_ctrl = wx.TextCtrl(panel, value=os.path.abspath('.'))
+        self.output_folder_text_ctrl = wx.TextCtrl(panel, value=default_output_folder(
+            getattr(self, 'selected_file_path', None)))
         self.output_folder_text_ctrl.SetEditable(False)
         # self.output_folder_text_ctrl.SetMinSize((200, -1))
         output_folder_button = wx.Button(panel, label="📂 Select")
