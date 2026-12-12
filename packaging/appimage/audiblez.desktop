@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Audiblez
+Comment=Generate audiobooks from e-books, with per-character voices
+Exec=audiblez
+Icon=audiblez
+Categories=AudioVideo;Audio;
+Terminal=false

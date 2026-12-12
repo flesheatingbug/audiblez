@@ -54,7 +54,15 @@ def set_espeak_library():
             except (subprocess.CalledProcessError, FileNotFoundError) as e:
                 raise RuntimeError("Cannot locate Homebrew Cellar. Is 'brew' installed and in PATH?") from e
         elif platform.system() == 'Linux':
-            library = glob('/usr/lib/*/libespeak-ng*')[0]
+            # Debian/Ubuntu keep it in /usr/lib/<triplet>/, Arch and Fedora in /usr/lib or /usr/lib64.
+            found = (glob('/usr/lib/*/libespeak-ng.so*') + glob('/usr/lib/libespeak-ng.so*')
+                     + glob('/usr/lib64/libespeak-ng.so*'))
+            if found:
+                library = found[0]
+            else:
+                # Fall back to the copy bundled with the espeakng-loader package (a kokoro dependency).
+                import espeakng_loader
+                library = espeakng_loader.get_library_path()
         elif platform.system() == 'Windows':
             library = 'C:\\Program Files*\\eSpeak NG\\libespeak-ng.dll'
         else:
@@ -399,16 +407,26 @@ def strfdelta(tdelta, fmt='{D:02}d {H:02}h {M:02}m {S:02}s'):
     return f.format(fmt, **values)
 
 
+def aac_encoder():
+    """libfdk_aac if this ffmpeg has it (most distro builds don't), else ffmpeg's native aac."""
+    try:
+        out = subprocess.run(['ffmpeg', '-hide_banner', '-encoders'], capture_output=True, text=True).stdout
+    except OSError:
+        return 'aac'
+    return 'libfdk_aac' if 'libfdk_aac' in out else 'aac'
+
+
 def concat_wavs_with_ffmpeg(chapter_files, output_folder, filename):
     wav_list_txt = Path(output_folder) / filename.replace('.epub', '_wav_list.txt')
     with open(wav_list_txt, 'w') as f:
         for wav_file in chapter_files:
-            f.write(f"file '{wav_file}'\n")
+            # Absolute paths: ffmpeg resolves relative entries against the list file's folder.
+            f.write(f"file '{Path(wav_file).resolve()}'\n")
     concat_file_path = Path(output_folder) / filename.replace('.epub', '.tmp.mp4')
     subprocess.run([
         'ffmpeg', '-y', '-f', 'concat', '-safe', '0', '-i', wav_list_txt,
         # '-c', 'copy',
-        '-c:a',  'libfdk_aac',
+        '-c:a',  aac_encoder(),
         '-b:a',  '192k',
         concat_file_path])
     Path(wav_list_txt).unlink()
