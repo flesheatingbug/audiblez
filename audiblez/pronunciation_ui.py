@@ -57,6 +57,16 @@ class PronunciationDialog(wx.Dialog):
         sizer.Add(buttons, 0, wx.ALL, 4)
 
         sizer.Add(self.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL), 0, wx.ALL | wx.ALIGN_RIGHT, 8)
+        self.entries_on_ok = []
+        self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
+
+    def on_ok(self, event):
+        # Commit the cell being typed in *before* the dialog closes; otherwise the last edit
+        # (often the only one) is lost and the pronunciation "doesn't stick".
+        if self.grid.IsCellEditControlEnabled():
+            self.grid.DisableCellEditControl()
+        self.entries_on_ok = self.get_entries()
+        event.Skip()
 
     def _append_row(self, word, sounds_like):
         self.grid.AppendRows(1)
