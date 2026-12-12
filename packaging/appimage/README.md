@@ -15,6 +15,8 @@ chmod +x Audiblez-*-x86_64.AppImage
 - The build is CPU-only, so `--cuda` has no effect. A CUDA PyTorch would push the file past
   GitHub's 2 GB release limit; for GPU use, install from source with pip.
 - Synthesis uses half your CPU cores by default. Set `AUDIBLEZ_THREADS=N` to use more or fewer.
+- `AUDIBLEZ_SAFE_CPU=1` keeps the math on AVX2 instead of AVX-512, for CPUs that crash under
+  AVX-512 load. It is slower and off by default.
 - `qwen-tts`, listed upstream but not imported anywhere, is left out.
 
 ## Building

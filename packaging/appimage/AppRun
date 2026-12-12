@@ -18,6 +18,14 @@ CORES="$(nproc 2>/dev/null || echo 2)"
 THREADS="${AUDIBLEZ_THREADS:-${OMP_NUM_THREADS:-$(( CORES > 1 ? CORES / 2 : 1 ))}}"
 export OMP_NUM_THREADS="$THREADS" OPENBLAS_NUM_THREADS="$THREADS"
 
+# AUDIBLEZ_SAFE_CPU=1 keeps PyTorch, oneDNN and OpenBLAS off AVX-512 and uses AVX2 kernels,
+# for CPUs that are unstable under AVX-512 load (e.g. tuned Curve Optimizer/PBO). Slower.
+if [ "${AUDIBLEZ_SAFE_CPU:-0}" = 1 ]; then
+  export ATEN_CPU_CAPABILITY="${ATEN_CPU_CAPABILITY:-avx2}"
+  export ONEDNN_MAX_CPU_ISA="${ONEDNN_MAX_CPU_ISA:-AVX2}"
+  export OPENBLAS_CORETYPE="${OPENBLAS_CORETYPE:-Haswell}"
+fi
+
 # GTK runtime from the bundle; the image is mounted at a different path each run,
 # so caches that store absolute paths are rebuilt in the user's cache folder.
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/audiblez-appimage"
