@@ -1,0 +1,57 @@
+#!/bin/bash
+# Entry point of the Audiblez AppImage.
+#   no arguments, or "ui"  -> graphical interface
+#   anything else          -> the audiblez command line (try --help)
+HERE="$(dirname "$(readlink -f "$0")")"
+PREFIX="$HERE/usr/conda"
+
+export PATH="$PREFIX/bin:$PATH"          # bundled ffmpeg, ffprobe, ffplay
+export PYTHONNOUSERSITE=1
+unset PYTHONPATH PYTHONHOME
+export SSL_CERT_FILE="${SSL_CERT_FILE:-$PREFIX/ssl/cacert.pem}"
+# espeak-ng bundled through the espeakng-loader package
+export ESPEAK_LIBRARY="${ESPEAK_LIBRARY:-$(ls "$PREFIX"/lib/python3.12/site-packages/espeakng_loader/libespeak-ng.so | head -n1)}"
+
+# Run speech synthesis on half the CPU cores by default, so a preview or a long book doesn't
+# hold every core at full load. Set AUDIBLEZ_THREADS (or OMP_NUM_THREADS) to change it.
+CORES="$(nproc 2>/dev/null || echo 2)"
+THREADS="${AUDIBLEZ_THREADS:-${OMP_NUM_THREADS:-$(( CORES > 1 ? CORES / 2 : 1 ))}}"
+export OMP_NUM_THREADS="$THREADS" OPENBLAS_NUM_THREADS="$THREADS"
+
+# AUDIBLEZ_SAFE_CPU=1 keeps PyTorch, oneDNN and OpenBLAS off AVX-512 and uses AVX2 kernels,
+# for CPUs that are unstable under AVX-512 load (e.g. tuned Curve Optimizer/PBO). Slower.
+if [ "${AUDIBLEZ_SAFE_CPU:-0}" = 1 ]; then
+  export ATEN_CPU_CAPABILITY="${ATEN_CPU_CAPABILITY:-avx2}"
+  export ONEDNN_MAX_CPU_ISA="${ONEDNN_MAX_CPU_ISA:-AVX2}"
+  export OPENBLAS_CORETYPE="${OPENBLAS_CORETYPE:-Haswell}"
+fi
+
+# GTK runtime from the bundle; the image is mounted at a different path each run,
+# so caches that store absolute paths are rebuilt in the user's cache folder.
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/audiblez-appimage"
+mkdir -p "$CACHE"
+export GDK_PIXBUF_MODULEDIR="$(ls -d "$PREFIX"/lib/gdk-pixbuf-2.0/*/loaders | head -n1)"
+export GDK_PIXBUF_MODULE_FILE="$CACHE/loaders.cache"
+"$PREFIX/bin/gdk-pixbuf-query-loaders" > "$GDK_PIXBUF_MODULE_FILE" 2>/dev/null
+export GIO_MODULE_DIR="$PREFIX/lib/gio/modules"
+export GSETTINGS_SCHEMA_DIR="$PREFIX/share/glib-2.0/schemas"
+export GTK_EXE_PREFIX="$PREFIX" GTK_DATA_PREFIX="$PREFIX"
+export GTK_IM_MODULE_FILE="$CACHE/immodules.cache"
+[ -f "$GTK_IM_MODULE_FILE" ] || : > "$GTK_IM_MODULE_FILE"
+unset GTK_MODULES GTK3_MODULES GTK_PATH
+# Paths compiled into the bundled libraries point at the build machine; aim them at the bundle.
+export XKB_CONFIG_ROOT="${XKB_CONFIG_ROOT:-$PREFIX/share/X11/xkb}"   # keyboard maps (Wayland)
+export XKB_CONFIG_EXTRA_PATH="${XKB_CONFIG_EXTRA_PATH:-/etc/xkb}"
+export XLOCALEDIR="${XLOCALEDIR:-$PREFIX/share/X11/locale}"
+export DBUS_SYSTEM_BUS_ADDRESS="${DBUS_SYSTEM_BUS_ADDRESS:-unix:path=/run/dbus/system_bus_socket}"
+export XDG_DATA_DIRS="$PREFIX/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+if [ -z "$FONTCONFIG_FILE" ]; then
+  if [ -f /etc/fonts/fonts.conf ]; then export FONTCONFIG_FILE=/etc/fonts/fonts.conf
+  else export FONTCONFIG_FILE="$PREFIX/etc/fonts/fonts.conf"; fi
+fi
+
+PY="$PREFIX/bin/python3"
+case "$1" in
+  ""|ui|--ui|--gui) [ -n "$1" ] && shift; exec "$PY" -c 'from audiblez.ui import main; main()' "$@" ;;
+  *) exec "$PY" -c 'import sys; sys.argv[0]="audiblez"; from audiblez.cli import cli_main; cli_main()' "$@" ;;
+esac

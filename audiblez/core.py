@@ -27,13 +27,58 @@ from kokoro import KPipeline
 from ebooklib import epub
 from pick import pick
 
+from audiblez import pronunciation
+
 sample_rate = 24000
 
 
+def ensure_spacy_model(name):
+    """
+    Install a spaCy model into the Python that is running audiblez.
+
+    spacy.cli.download can install into the wrong environment (with uv-made venvs it runs
+    `uv pip install` without --python, which lands in whatever venv uv finds first), so we
+    check afterwards and fall back to installing the wheel into sys.executable ourselves.
+    """
+    import importlib
+    import sys
+    if spacy.util.is_package(name):
+        return
+    print(f"Downloading Spacy model {name}...")
+    try:
+        spacy.cli.download(name)
+    except BaseException as e:  # download() calls sys.exit on failure
+        print(f'spacy download of {name} failed: {e}')
+    importlib.invalidate_caches()
+    if spacy.util.is_package(name):
+        return
+    try:
+        from spacy.cli.download import get_compatibility, get_version
+        version = get_version(name, get_compatibility())
+    except Exception:
+        version = '3.8.0'
+    url = (f'https://github.com/explosion/spacy-models/releases/download/'
+           f'{name}-{version}/{name}-{version}-py3-none-any.whl')
+    if shutil.which('uv'):
+        cmd = ['uv', 'pip', 'install', '--python', sys.executable, url]
+    else:
+        cmd = [sys.executable, '-m', 'pip', 'install', url]
+    print('Installing', name, 'with:', ' '.join(cmd))
+    subprocess.run(cmd, check=False)
+    importlib.invalidate_caches()
+    if not spacy.util.is_package(name):
+        print(f'Could not install the spaCy model {name}. Install it by hand with:\n  {" ".join(cmd)}')
+
+
 def load_spacy():
-    if not spacy.util.is_package("xx_ent_wiki_sm"):
-        print("Downloading Spacy model xx_ent_wiki_sm...")
-        spacy.cli.download("xx_ent_wiki_sm")
+    ensure_spacy_model("xx_ent_wiki_sm")
+
+
+def make_pipeline(lang_code):
+    """KPipeline for a language, making sure the spaCy model Kokoro's English G2P needs is installed."""
+    if lang_code in 'ab':
+        ensure_spacy_model('en_core_web_sm')
+    return KPipeline(lang_code=lang_code, repo_id='hexgrad/Kokoro-82M')
 
 
 def set_espeak_library():
@@ -52,7 +97,17 @@ def set_espeak_library():
             except (subprocess.CalledProcessError, FileNotFoundError) as e:
                 raise RuntimeError("Cannot locate Homebrew Cellar. Is 'brew' installed and in PATH?") from e
         elif platform.system() == 'Linux':
-            library = glob('/usr/lib/*/libespeak-ng*')[0]
+            # Debian/Ubuntu: /usr/lib/x86_64-linux-gnu/, Arch: /usr/lib/, Fedora: /usr/lib64/
+            candidates = []
+            for pattern in ('/usr/lib/*/libespeak-ng.so*', '/usr/lib/libespeak-ng.so*', '/usr/lib64/libespeak-ng.so*',
+                            '/usr/local/lib/libespeak-ng.so*', '/usr/lib/*/libespeak-ng*', '/usr/lib/libespeak-ng*'):
+                candidates += sorted(glob(pattern))
+            if candidates:
+                library = candidates[0]
+            else:
+                # Fall back to the copy bundled with the espeakng-loader package (a kokoro dependency).
+                import espeakng_loader
+                library = espeakng_loader.get_library_path()
         elif platform.system() == 'Windows':
             library = 'C:\\Program Files*\\eSpeak NG\\libespeak-ng.dll'
         else:
@@ -70,8 +125,12 @@ def set_espeak_library():
 
 
 def main(file_path, voice, pick_manually, speed, output_folder='.',
-         max_chapters=None, max_sentences=None, selected_chapters=None, post_event=None):
+         max_chapters=None, max_sentences=None, selected_chapters=None, post_event=None,
+         pronunciations=None, pronunciations_file=None, casting=None):
+    """casting: optional audiblez.characters.Casting with per-character voices/pitch."""
     if post_event: post_event('CORE_STARTED')
+    if pronunciations is None:
+        pronunciations = pronunciation.load_for_book(file_path, pronunciations_file)
     load_spacy()
     if output_folder != '.':
         Path(output_folder).mkdir(parents=True, exist_ok=True)
@@ -99,6 +158,9 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
             selected_chapters = find_good_chapters(document_chapters)
     print_selected_chapters(document_chapters, selected_chapters)
     texts = [c.extracted_text for c in selected_chapters]
+    if casting:
+        casting.narrator_voice = voice
+        print_casting(casting)
 
     has_ffmpeg = shutil.which('ffmpeg') is not None
     if not has_ffmpeg:
@@ -114,16 +176,17 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
     eta = strfdelta((stats.total_chars - stats.processed_chars) / stats.chars_per_sec)
     print(f'Estimated time remaining (assuming {stats.chars_per_sec} chars/sec): {eta}')
     set_espeak_library()
-    pipeline = KPipeline(lang_code=voice[0])  # a for american or b for british etc.
+    pipeline = make_pipeline(voice[0])  # a for american or b for british etc.
 
     chapter_wav_files = []
     for i, chapter in enumerate(selected_chapters, start=1):
         if max_chapters and i > max_chapters: break
         text = chapter.extracted_text
         xhtml_file_name = chapter.get_name().replace(' ', '_').replace('/', '_').replace('\\', '_')
-        chapter_wav_path = Path(output_folder) / filename.replace(extension, f'_chapter_{i}_{voice}_{xhtml_file_name}.wav')
+        voice_tag = f'{voice}_cast' if casting else voice
+        chapter_wav_path = Path(output_folder) / filename.replace(extension, f'_chapter_{i}_{voice_tag}_{xhtml_file_name}.wav')
         chapter_wav_files.append(chapter_wav_path)
-        if Path(chapter_wav_path).exists():
+        if is_usable_wav(chapter_wav_path):
             print(f'File for chapter {i} already exists. Skipping')
             stats.processed_chars += len(text)
             if post_event:
@@ -138,8 +201,14 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
             text = f'{title} – {creator}.\n\n' + text
         start_time = time.time()
         if post_event: post_event('CORE_CHAPTER_STARTED', chapter_index=chapter.chapter_index)
-        audio_segments = gen_audio_segments(
-            pipeline, text, voice, speed, stats, post_event=post_event, max_sentences=max_sentences)
+        if casting:
+            audio_segments = gen_audio_segments_cast(
+                pipeline, text, casting, speed, stats, post_event=post_event, max_sentences=max_sentences,
+                pronunciations=pronunciations)
+        else:
+            audio_segments = gen_audio_segments(
+                pipeline, text, voice, speed, stats, post_event=post_event, max_sentences=max_sentences,
+                pronunciations=pronunciations)
         if audio_segments:
             final_audio = np.concatenate(audio_segments)
             soundfile.write(chapter_wav_path, final_audio, sample_rate)
@@ -153,10 +222,24 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
             print(f'Warning: No audio generated for chapter {i}')
             chapter_wav_files.remove(chapter_wav_path)
 
-    if has_ffmpeg:
+    # Leftovers from an interrupted run can be empty; ffmpeg would choke on them.
+    empty = [p for p in chapter_wav_files if not is_usable_wav(p)]
+    for p in empty:
+        print(f'Warning: skipping empty chapter file {p}')
+    chapter_wav_files = [p for p in chapter_wav_files if p not in empty]
+
+    if has_ffmpeg and chapter_wav_files:
         create_index_file(title, creator, chapter_wav_files, output_folder)
         create_m4b(chapter_wav_files, filename, cover_image, output_folder)
         if post_event: post_event('CORE_FINISHED')
+
+
+def print_casting(casting):
+    from audiblez.characters import describe_voice
+    print(f'Character voices ({casting.mode} mode, narrator {casting.narrator_voice}):')
+    print(tabulate([[c.name, c.lines, c.display_sex(), c.display_age(), describe_voice(casting, c)]
+                    for c in casting.characters.values()],
+                   headers=['Character', 'Lines', 'Sex', 'Age', 'Voice']))
 
 
 def find_cover(book):
@@ -205,13 +288,14 @@ def split_long_sentence(text, max_length=400):
     return parts
 
 
-def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=None, post_event=None):
+def _load_sentencizer():
     nlp = spacy.load('xx_ent_wiki_sm')
     nlp.add_pipe('sentencizer')
-    audio_segments = []
-    doc = nlp(text)
-    lang_code = voice[0]
+    return nlp
 
+
+def split_sentences(nlp, text, lang_code):
+    doc = nlp(text)
     if lang_code in 'ab':
         sentences = [s.text for s in doc.sents]
     else:
@@ -224,26 +308,79 @@ def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=N
                 sentences.extend(sents)
             else:
                 sentences.append(sent.text)
+    return sentences
+
+
+def _update_stats(stats, n_chars, post_event):
+    if not stats:
+        return
+    stats.processed_chars += n_chars
+    stats.progress = stats.processed_chars * 100 // stats.total_chars
+    stats.eta = strfdelta((stats.total_chars - stats.processed_chars) / stats.chars_per_sec)
+    if post_event: post_event('CORE_PROGRESS', stats=stats)
+    print(f'Estimated time remaining: {stats.eta}')
+    print('Progress:', f'{stats.progress}%\n')
+
+
+def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=None, post_event=None,
+                       pronunciations=None):
+    nlp = _load_sentencizer()
+    audio_segments = []
+    lang_code = voice[0]
+    sentences = split_sentences(nlp, text, lang_code)
 
     for i, sent_text in enumerate(sentences):
         if max_sentences and i > max_sentences: break
-        for gs, ps, audio in pipeline(sent_text, voice=voice, speed=speed, split_pattern=r'\n\n\n'):
+        spoken_text = pronunciation.apply(sent_text, pronunciations, lang_code)
+        for gs, ps, audio in pipeline(spoken_text, voice=voice, speed=speed, split_pattern=r'\n\n\n'):
             audio_segments.append(audio)
-        if stats:
-            stats.processed_chars += len(sent_text)
-            stats.progress = stats.processed_chars * 100 // stats.total_chars
-            stats.eta = strfdelta((stats.total_chars - stats.processed_chars) / stats.chars_per_sec)
-            if post_event: post_event('CORE_PROGRESS', stats=stats)
-            print(f'Estimated time remaining: {stats.eta}')
-            print('Progress:', f'{stats.progress}%\n')
+        _update_stats(stats, len(sent_text), post_event)
     return audio_segments
 
 
-def gen_text(text, voice='af_heart', output_file='text.wav', speed=1, play=False):
+def gen_audio_segments_cast(pipeline, text, casting, speed, stats=None, max_sentences=None, post_event=None,
+                            pronunciations=None):
+    """
+    Like gen_audio_segments, but splits the text into narration and dialogue, reads each
+    character's lines with their own voice / pitch. Pronunciations are applied after the
+    dialogue split, so speaker names in the text still match the cast.
+    Characters whose voice is in another language get their own KPipeline.
+    """
+    from audiblez.characters import split_dialogue, synth_pitched
+    nlp = _load_sentencizer()
+    pipelines = {pipeline.lang_code: pipeline}
+    audio_segments = []
+    n_sent = 0
+    for seg in split_dialogue(text, casting):
+        character = casting.characters.get(seg.speaker) if seg.is_dialogue else None
+        if seg.is_dialogue and character is None and casting.unknown_speaker_voice:
+            voice, pitch = casting.unknown_speaker_voice, casting.unknown_speaker_pitch
+        else:
+            voice, pitch = casting.voice_for(character)
+        lang_code = voice[0]
+        if lang_code not in pipelines:
+            pipelines[lang_code] = make_pipeline(lang_code)
+        pipe = pipelines[lang_code]
+        # English: Kokoro chunks long text itself and keeps "Mr. Darcy" together; others need splitting.
+        chunks = [seg.text] if lang_code in 'ab' else split_sentences(nlp, seg.text, lang_code)
+        for sent_text in chunks:
+            n_sent += 1
+            if max_sentences and n_sent > max_sentences: return audio_segments
+            spoken = pronunciation.apply(sent_text, pronunciations, lang_code)
+            if pitch:
+                audio_segments.extend(synth_pitched(pipe, spoken, voice, speed, pitch))
+            else:
+                for gs, ps, audio in pipe(spoken, voice=voice, speed=speed, split_pattern=r'\n\n\n'):
+                    audio_segments.append(audio)
+            _update_stats(stats, len(sent_text), post_event)
+    return audio_segments
+
+
+def gen_text(text, voice='af_heart', output_file='text.wav', speed=1, play=False, pronunciations=None):
     lang_code = voice[:1]
-    pipeline = KPipeline(lang_code=lang_code, repo_id='hexgrad/Kokoro-82M')
+    pipeline = make_pipeline(lang_code)
     load_spacy()
-    audio_segments = gen_audio_segments(pipeline, text, voice=voice, speed=speed);
+    audio_segments = gen_audio_segments(pipeline, text, voice=voice, speed=speed, pronunciations=pronunciations)
     final_audio = np.concatenate(audio_segments)
     soundfile.write(output_file, final_audio, sample_rate)
     if play:
@@ -321,24 +458,48 @@ def strfdelta(tdelta, fmt='{D:02}d {H:02}h {M:02}m {S:02}s'):
     return f.format(fmt, **values)
 
 
+def is_usable_wav(path, min_bytes=1024):
+    """A chapter wav that exists and holds more than a header (interrupted runs leave 0-byte files)."""
+    p = Path(path)
+    return p.exists() and p.stat().st_size >= min_bytes
+
+
+def aac_encoder():
+    """libfdk_aac if this ffmpeg has it (most distro builds don't), else ffmpeg's native aac."""
+    try:
+        out = subprocess.run(['ffmpeg', '-hide_banner', '-encoders'], capture_output=True, text=True).stdout
+    except OSError:
+        return 'aac'
+    return 'libfdk_aac' if 'libfdk_aac' in out else 'aac'
+
+
 def concat_wavs_with_ffmpeg(chapter_files, output_folder, filename):
     wav_list_txt = Path(output_folder) / filename.replace('.epub', '_wav_list.txt')
-    with open(wav_list_txt, 'w') as f:
+    with open(wav_list_txt, 'w', encoding='utf-8') as f:
         for wav_file in chapter_files:
-            f.write(f"file '{wav_file}'\n")
+            # Absolute paths (ffmpeg resolves relative entries against the list's folder),
+            # with single quotes escaped the way the concat demuxer expects.
+            path = str(Path(wav_file).resolve()).replace("'", "'\\''")
+            f.write(f"file '{path}'\n")
     concat_file_path = Path(output_folder) / filename.replace('.epub', '.tmp.mp4')
-    subprocess.run([
+    proc = subprocess.run([
         'ffmpeg', '-y', '-f', 'concat', '-safe', '0', '-i', wav_list_txt,
         # '-c', 'copy',
-        '-c:a',  'libfdk_aac',
+        '-c:a',  aac_encoder(),
         '-b:a',  '192k',
         concat_file_path])
-    Path(wav_list_txt).unlink()
+    Path(wav_list_txt).unlink(missing_ok=True)
+    if proc.returncode != 0 or not Path(concat_file_path).exists():
+        print('\033[91mJoining the chapter files failed (see the ffmpeg output above). '
+              'The chapter .wav files are kept.\033[0m')
+        return None
     return concat_file_path
 
 
 def create_m4b(chapter_files, filename, cover_image, output_folder):
     concat_file_path = concat_wavs_with_ffmpeg(chapter_files, output_folder, filename)
+    if concat_file_path is None:
+        return False
     final_filename = Path(output_folder) / filename.replace('.epub', '.m4b')
     chapters_txt_path = Path(output_folder) / "chapters.txt"
     print('Creating M4B file...')
@@ -374,10 +535,13 @@ def create_m4b(chapter_files, filename, cover_image, output_folder):
         f'{final_filename}'  # Output file
     ])
 
-    Path(concat_file_path).unlink()
+    Path(concat_file_path).unlink(missing_ok=True)
     if proc.returncode == 0:
         print(f'{final_filename} created. Enjoy your audiobook.')
         print('Feel free to delete the intermediary .wav chapter files, the .m4b is all you need.')
+        return True
+    print('\033[91mCreating the .m4b failed (see the ffmpeg output above).\033[0m')
+    return False
 
 
 def probe_duration(file_name):

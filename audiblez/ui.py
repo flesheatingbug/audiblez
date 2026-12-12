@@ -18,6 +18,7 @@ from tempfile import NamedTemporaryFile
 from pathlib import Path
 
 from audiblez.voices import voices, flags
+from audiblez import pronunciation
 
 EVENTS = {
     'CORE_STARTED': NewEvent(),
@@ -40,6 +41,8 @@ class MainWindow(wx.Frame):
         self.selected_chapter = None
         self.selected_book = None
         self.synthesis_in_progress = False
+        self.pronunciations = []
+        self.casting = None  # audiblez.characters.Casting when character voices are on
 
         self.Bind(EVENTS['CORE_STARTED'][1], self.on_core_started)
         self.Bind(EVENTS['CORE_CHAPTER_STARTED'][1], self.on_core_chapter_started)
@@ -294,7 +297,8 @@ class MainWindow(wx.Frame):
                 flag_and_voice_list.append(f'{flags[code]} {v}')
 
         voice_label = wx.StaticText(panel, label="Voice:")
-        default_voice = flag_and_voice_list[0]
+        # British English narrator by default
+        default_voice = next((v for v in flag_and_voice_list if v.endswith(' bf_emma')), flag_and_voice_list[0])
         self.selected_voice = default_voice
         voice_dropdown = wx.ComboBox(panel, choices=flag_and_voice_list, value=default_voice)
         voice_dropdown.Bind(wx.EVT_COMBOBOX, self.on_select_voice)
@@ -319,6 +323,37 @@ class MainWindow(wx.Frame):
         sizer.Add(output_folder_label, pos=(3, 0), flag=wx.ALL, border=border)
         sizer.Add(self.output_folder_text_ctrl, pos=(3, 1), flag=wx.ALL | wx.EXPAND, border=border)
         sizer.Add(output_folder_button, pos=(4, 1), flag=wx.ALL, border=border)
+
+        # Character voices
+        characters_label = wx.StaticText(panel, label="Characters:")
+        characters_row = wx.Panel(panel)
+        characters_row_sizer = wx.BoxSizer(wx.VERTICAL)
+        characters_row.SetSizer(characters_row_sizer)
+        characters_button = wx.Button(characters_row, label="🎭 Characters && Voices…")
+        characters_button.Bind(wx.EVT_BUTTON, self.on_characters)
+        self.characters_status = wx.StaticText(characters_row, label="Off (one voice for everything)")
+        characters_row_sizer.Add(characters_button, 0, wx.BOTTOM, 5)
+        characters_row_sizer.Add(self.characters_status, 0)
+        sizer.Add(characters_label, pos=(5, 0), flag=wx.ALL, border=border)
+        sizer.Add(characters_row, pos=(5, 1), flag=wx.ALL, border=border)
+        # Custom name pronunciations
+        pronunciations_label = wx.StaticText(panel, label="Pronunciations:")
+        self.pronunciations_button = wx.Button(panel, label=self.pronunciations_button_label())
+        self.pronunciations_button.Bind(wx.EVT_BUTTON, self.on_edit_pronunciations)
+        sizer.Add(pronunciations_label, pos=(6, 0), flag=wx.ALL, border=border)
+        sizer.Add(self.pronunciations_button, pos=(6, 1), flag=wx.ALL, border=border)
+
+    def pronunciations_button_label(self):
+        return f"🗣️ Edit names ({len(self.pronunciations)})"
+
+    def on_edit_pronunciations(self, event):
+        from audiblez.pronunciation_ui import PronunciationDialog
+        with PronunciationDialog(self, self.pronunciations, self.selected_file_path,
+                                 self.get_selected_voice, self.get_selected_speed) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            entries = dialog.entries_on_ok
+        self.set_pronunciations(entries)
 
     def create_synthesis_panel(self):
         # Think and identify layout issue with the folling code
@@ -365,6 +400,50 @@ class MainWindow(wx.Frame):
             print(f"Selected output folder: {output_folder}")
             self.output_folder_text_ctrl.SetValue(output_folder)
 
+    def on_characters(self, event):
+        from audiblez.ui_cast import CastDialog
+        def selected_texts():
+            return [c.extracted_text for c in getattr(self, 'document_chapters', []) if c.is_selected]
+        casting = self.casting or getattr(self, 'last_casting', None)
+        dlg = CastDialog(self, casting, self.get_selected_voice(), selected_texts,
+                         book_path=getattr(self, 'selected_file_path', None), speed=self.get_selected_speed(),
+                         pronunciations=self.pronunciations)
+        result = dlg.ShowModal()
+        if result == wx.ID_OK:
+            self.casting = dlg.casting
+        elif result == wx.ID_NO:
+            self.last_casting = dlg.casting  # keep edits in case they turn it back on
+            self.casting = None
+        if result in (wx.ID_OK, wx.ID_NO):
+            self.set_pronunciations(dlg.pronunciations)
+        dlg.Destroy()
+        self.update_characters_status()
+
+    def set_pronunciations(self, entries):
+        """Use a new pronunciation list and save it next to the book, so it sticks between runs."""
+        self.pronunciations = entries
+        if getattr(self, 'selected_file_path', None):
+            path = pronunciation.default_path_for(self.selected_file_path)
+            try:
+                pronunciation.save(path, entries)
+                print(f'Saved {len(entries)} pronunciations to {path}')
+            except OSError as e:
+                wx.MessageBox(f"Could not save {path}:\n{e}", "Pronunciations")
+        if hasattr(self, 'pronunciations_button'):
+            self.pronunciations_button.SetLabel(self.pronunciations_button_label())
+            self.params_panel.Layout()
+
+    def update_characters_status(self):
+        c = self.casting
+        if c is None:
+            label = "Off (one voice for everything)"
+        else:
+            mode = 'one voice' if c.mode == 'pitch' else 'own voices'
+            label = f"{len(c.characters)} characters, {mode}"
+        self.characters_status.SetLabel(label)
+        self.characters_status.GetParent().Layout()
+        self.params_panel.Layout()
+
     def on_select_voice(self, event):
         self.selected_voice = event.GetString()
 
@@ -379,6 +458,13 @@ class MainWindow(wx.Frame):
             self.splitter.DestroyChildren()
 
         self.selected_file_path = file_path
+        try:
+            self.pronunciations = pronunciation.load_for_book(file_path)
+        except Exception as e:
+            print('Could not load pronunciations:', e)
+            self.pronunciations = []
+        self.casting = None
+        self.last_casting = None
         print(f"Opening file: {file_path}")  # Do something with the filepath (e.g., parse the EPUB)
 
         from ebooklib import epub
@@ -484,23 +570,28 @@ class MainWindow(wx.Frame):
 
         def generate_preview():
             import audiblez.core as core
-            from kokoro import KPipeline
-            pipeline = KPipeline(lang_code=lang_code)
-            core.load_spacy()
-            text = self.selected_chapter.extracted_text[:300]
-            if len(text) == 0: return
-            audio_segments = core.gen_audio_segments(
-                pipeline,
-                text,
-                voice=self.get_selected_voice(),
-                speed=self.get_selected_speed())
-            final_audio = np.concatenate(audio_segments)
-            tmp_preview_wav_file = NamedTemporaryFile(suffix='.wav', delete=False)
-            soundfile.write(tmp_preview_wav_file, final_audio, core.sample_rate)
-            cmd = ['ffplay', '-autoexit', '-nodisp', tmp_preview_wav_file.name]
-            subprocess.run(cmd)
-            button.SetLabel("🔊 Preview")
-            button.Enable()
+            try:
+                text = self.selected_chapter.extracted_text[:300]
+                if len(text) == 0: return
+                pipeline = core.make_pipeline(lang_code)
+                core.load_spacy()
+                audio_segments = core.gen_audio_segments(
+                    pipeline,
+                    text,
+                    voice=self.get_selected_voice(),
+                    speed=self.get_selected_speed(),
+                    pronunciations=self.pronunciations)
+                final_audio = np.concatenate(audio_segments)
+                tmp_preview_wav_file = NamedTemporaryFile(suffix='.wav', delete=False)
+                soundfile.write(tmp_preview_wav_file, final_audio, core.sample_rate)
+                cmd = ['ffplay', '-autoexit', '-nodisp', tmp_preview_wav_file.name]
+                subprocess.run(cmd)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+            finally:
+                wx.CallAfter(button.SetLabel, "🔊 Preview")
+                wx.CallAfter(button.Enable)
 
         if len(self.preview_threads) > 0:
             for thread in self.preview_threads:
@@ -530,7 +621,8 @@ class MainWindow(wx.Frame):
         self.core_thread = CoreThread(params=dict(
             file_path=file_path, voice=voice, pick_manually=False, speed=speed,
             output_folder=self.output_folder_text_ctrl.GetValue(),
-            selected_chapters=selected_chapters))
+            selected_chapters=selected_chapters,
+            pronunciations=self.pronunciations, casting=self.casting))
         self.core_thread.start()
 
     def on_open(self, event):
@@ -571,7 +663,7 @@ class CoreThread(threading.Thread):
         self.params = params
 
     def run(self):
-        import core
+        from audiblez import core
         core.main(**self.params, post_event=self.post_event)
 
     def post_event(self, event_name, **kwargs):

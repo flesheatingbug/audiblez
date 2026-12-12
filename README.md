@@ -1,4 +1,58 @@
-# Audiblez: Generate  audiobooks from e-books
+# Audiblez with character voices
+
+This is a fork of [**audiblez** by Claudio Santini](https://github.com/santinic/audiblez), which turns
+`.epub` e-books into `.m4b` audiobooks with the [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)
+voices. The original program and most of its code are his. It is MIT licensed, and so is this fork.
+Upstream's own documentation follows below the fork notes.
+
+## What this fork adds
+
+- **Character scan.** Finds the people in a book, guesses each one's sex and age, and shows the
+  guesses for you to correct ([details](#character-voices)).
+- **Voice casting.** Every character can read their own dialogue in a different Kokoro voice, or
+  everyone can share the narrator's voice with a per-character **pitch shift**. Casts are saved as
+  `.cast.json`. In the GUI it's the **🎭 Characters & Voices…** dialog; on the command line,
+  `--scan`, `--cast FILE|auto` and `--single-voice`.
+- **Name pronunciations.** A per-book list (`Name = sounds like`) fixes how names are said, editable
+  in the GUI with a 🔊 button to hear each one in that character's voice
+  ([details](#custom-name-pronunciations)).
+- **UK English by default.** The GUI starts with a British narrator (`bf_emma`).
+- **Linux AppImage.** One download with everything bundled, see below.
+- **Fixes:**
+  - M4B export works with distro ffmpeg builds that lack `libfdk_aac` (Arch, Ubuntu) by falling
+    back to ffmpeg's own AAC encoder. It also handles relative output folders and apostrophes in
+    paths, and keeps the chapter files if joining fails.
+  - espeak-ng is found on Arch (`/usr/lib`) and Fedora (`/usr/lib64`), with a fallback to the copy
+    that ships with Kokoro.
+  - spaCy models install correctly in `uv` virtual environments.
+  - Chapters left empty by an interrupted run are synthesized again.
+
+## Linux AppImage
+
+Download `Audiblez-*-x86_64.AppImage` from the
+[Releases page](https://github.com/flesheatingbug/audiblez/releases). It bundles Python, PyTorch
+(CPU), Kokoro, the spaCy models, wxPython/GTK, ffmpeg and espeak-ng, so nothing else needs installing.
+
+```bash
+chmod +x Audiblez-*-x86_64.AppImage
+./Audiblez-*-x86_64.AppImage                                   # graphical interface
+./Audiblez-*-x86_64.AppImage book.epub -v bf_emma --cast auto  # command line, same flags as audiblez
+```
+
+- The Kokoro model (about 330 MB) downloads on first use.
+- It needs FUSE 2 (`sudo pacman -S fuse2` on Arch), or run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
+- It runs on the CPU only (`--cuda` does nothing), using half your cores. Set `AUDIBLEZ_THREADS=N`
+  to change that.
+- If your PC crashes or reboots during synthesis, your CPU may be unstable under AVX-512 load
+  (often from PBO/Curve Optimizer or undervolt tuning). `AUDIBLEZ_SAFE_CPU=1` uses AVX2 instead.
+- Build it yourself with `packaging/appimage/build.sh`. See [packaging/appimage](packaging/appimage/README.md).
+
+To install from source instead: `pip install git+https://github.com/flesheatingbug/audiblez`, plus
+`ffmpeg` and `espeak-ng` from your package manager, and `wxpython` for the GUI.
+
+---
+
+# Upstream: Audiblez, generate audiobooks from e-books
 
 [![Installing via pip and running](https://github.com/santinic/audiblez/actions/workflows/pip-install.yaml/badge.svg)](https://github.com/santinic/audiblez/actions/workflows/pip-install.yaml)
 [![Git clone and run](https://github.com/santinic/audiblez/actions/workflows/git-clone-and-run.yml/badge.svg)](https://github.com/santinic/audiblez/actions/workflows/git-clone-and-run.yml)
@@ -115,6 +169,31 @@ Check out this example: [Audiblez running on a Google Colab Notebook with Cuda ]
 
 We don't currently support Apple Silicon, as there is not yet a Kokoro implementation in MLX. As soon as it will be available, we will support it.
 
+## Custom name pronunciations
+
+Kokoro sometimes mispronounces character and place names. You can tell it how to say them with a
+pronunciation list: a text file with one `Name = sounds like` per line.
+
+```
+# my book.pronunciations.txt
+Hermione = her-MY-oh-nee
+Siobhan  = shi-vawn
+Kokoro   = /kˈOkəɹO/
+```
+
+- A respelling (`her-MY-oh-nee`) works with every voice. Hyphens between syllables help.
+- Phonemes between slashes (`/kˈOkəɹO/`) use Kokoro's own phoneme set and only work with English voices (`a*`, `b*`).
+- Matching is whole-word and ignores case; possessives like `Hermione's` work too. Longer names win, so `Mary Jane` beats `Mary`.
+
+If a file named `<book>.pronunciations.txt` sits next to the epub it is used automatically. Otherwise pass one:
+
+```bash
+audiblez book.epub -v af_sky --pronunciations names.txt
+```
+
+In the GUI, click **🗣️ Edit names** under Audiobook Parameters to edit the list, test how a name sounds with the
+current voice, and import or export lists. It is saved next to the book.
+
 ## Manually pick chapters to convert
 
 Sometimes you want to manually select which chapters/sections in the e-book to read out loud.
@@ -126,24 +205,26 @@ To do so, you can use `--pick` to interactively choose the chapters to convert (
 For all the options available, you can check the help page `audiblez --help`:
 
 ```
-usage: audiblez [-h] [-v VOICE] [-p] [-s SPEED] [-c] [-o FOLDER] epub_file_path
-
-positional arguments:
-  epub_file_path        Path to the epub file
+usage: audiblez [-h] [-v VOICE] [-p] [-s SPEED] [-c] [-n FILE] [-o FOLDER]
+                [--scan] [--single-voice] [--cast FILE]
+                epub_file_path
 
 options:
-  -h, --help            show this help message and exit
-  -v VOICE, --voice VOICE
-                        Choose narrating voice: a, b, e, f, h, i, j, p, z
-  -p, --pick            Interactively select which chapters to read in the audiobook
-  -s SPEED, --speed SPEED
-                        Set speed from 0.5 to 2.0
-  -c, --cuda            Use GPU via Cuda in Torch if available
+  -v VOICE, --voice VOICE   Choose narrating voice: a, b, e, f, h, i, j, p, z
+  -p, --pick                Interactively select which chapters to read
+  -s SPEED, --speed SPEED   Set speed from 0.5 to 2.0
+  -c, --cuda                Use GPU via Cuda in Torch if available
+  -n FILE, --pronunciations FILE
+                            Pronunciation list, one "Name = sounds like" per line
+                            (default: <book>.pronunciations.txt next to the epub)
   -o FOLDER, --output FOLDER
-                        Output folder for the audiobook and temporary files
-
-example:
-  audiblez book.epub -l en-us -v af_sky
+                            Output folder for the audiobook and temporary files
+  --scan                    Scan the book for characters, guess sex and age,
+                            auto-assign voices, write <book>.cast.json and exit
+  --single-voice            With --scan or --cast auto: use the narrator voice for
+                            everyone, pitch-shifted per character
+  --cast FILE               Use per-character voices from a cast file made by
+                            --scan, or "auto" to scan and cast now
 
 to use the GUI, run:
   audiblez-ui
@@ -154,3 +235,29 @@ to use the GUI, run:
 by [Claudio Santini](https://claudio.uk) in 2025, distributed under MIT licence.
 
 Related Article: [Audiblez v4: Generate Audiobooks from E-books](https://claudio.uk/posts/audiblez-v4.html)
+
+## Character voices
+
+Audiblez can scan a book for its characters, guess each one's sex and age, and read their dialogue
+with a different voice, or with the narrator's voice pitch-shifted per character. It works together
+with the name pronunciation list above (pronunciations are applied to every voice).
+
+**GUI:** open a book, select chapters, then click **🎭 Characters & Voices…** under *Audiobook Parameters*.
+Press **Scan book for characters**, review the list (values ending in `?` are guesses), change any
+sex/age/voice/pitch, preview, and press **Use this cast**. Casts can be saved and
+loaded as `.cast.json` files.
+
+**CLI:**
+```bash
+audiblez book.epub -v af_sky --scan                  # writes book.cast.json and prints the cast
+audiblez book.epub -v af_sky --scan --single-voice   # one voice, pitch-shifted per character
+audiblez book.epub -v af_sky --cast book.cast.json   # synthesize using the (edited) cast
+audiblez book.epub -v af_sky --cast auto            # scan and cast in one go
+```
+
+How it works: names are found next to speech verbs ("said Darcy", "Elizabeth replied") and from
+capitalised mentions; sex from titles, common first names and nearby pronouns; age from words like
+"old", "the boy", "aged ten". Each quote is attributed by its speech tag, a "he said"/"she said"
+pronoun, "the old man said", or the back-and-forth of a conversation. Unattributed lines are read
+by the narrator. Pitch shifting asks Kokoro to speak slower and then resamples the audio, so the
+length stays the same with no extra dependencies.
