@@ -255,6 +255,11 @@ audiblez book.epub -v af_sky --cast book.cast.json   # synthesize using the (edi
 audiblez book.epub -v af_sky --cast auto            # scan and cast in one go
 ```
 
+Voice blends: a character's `voice` in the cast file can mix two Kokoro voices, e.g.
+`"voice": "bm_george:60+bm_lewis:40"` (percentages). In the GUI use **Blend with** and the
+**% first voice** slider. Auto-casting gives the main characters plain voices and, once those
+run out, 65/35 blends, so a big cast stays distinct even with only 8 British voices.
+
 How it works: names are found next to speech verbs ("said Darcy", "Elizabeth replied") and from
 capitalised mentions; sex from titles, common first names and nearby pronouns; age from words like
 "old", "the boy", "aged ten". Each quote is attributed by its speech tag, a "he said"/"she said"

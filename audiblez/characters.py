@@ -168,6 +168,7 @@ class Casting:
         return casting
 
     def save(self, path):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
         Path(path).write_text(self.to_json(), encoding='utf-8')
 
     @classmethod
@@ -621,12 +622,80 @@ def voice_sex(voice):
     return 'female' if len(voice) > 1 and voice[1] == 'f' else 'male'
 
 
-def auto_cast(casting: Casting, overwrite=False):
+# --------------------------------------------------------------------------------------
+# Voice blends
+# --------------------------------------------------------------------------------------
+# A character's voice is either a Kokoro voice id ("bm_george") or a blend of two or more
+# written as "bm_george:60+bm_lewis:40" (percentages). Kokoro voices are style vectors, so a
+# weighted average of two gives a new, consistent voice somewhere between them.
+
+def parse_voice(spec):
+    """'bm_george:60+bm_lewis:40' -> [('bm_george', 0.6), ('bm_lewis', 0.4)]; 'bm_george' -> [('bm_george', 1.0)]."""
+    parts = []
+    for part in (spec or '').split('+'):
+        part = part.strip()
+        if not part:
+            continue
+        name, _, weight = part.partition(':')
+        try:
+            w = float(weight) if weight else 1.0
+        except ValueError:
+            w = 1.0
+        if w > 0:
+            parts.append((name.strip(), w))
+    total = sum(w for _, w in parts) or 1.0
+    return [(n, w / total) for n, w in parts]
+
+
+def blend_spec(a, b=None, percent_a=100):
+    """Build a voice spec. Without b (or at 100%) it's just voice a."""
+    percent_a = int(round(max(0, min(100, percent_a))))
+    if not b or b == a or percent_a >= 100:
+        return a
+    if percent_a <= 0:
+        return b
+    return f'{a}:{percent_a}+{b}:{100 - percent_a}'
+
+
+def is_blend(spec):
+    return len(parse_voice(spec)) > 1
+
+
+def describe_spec(spec):
+    parts = parse_voice(spec)
+    if len(parts) <= 1:
+        return spec
+    return ' + '.join(f'{n} {round(w * 100)}%' for n, w in parts)
+
+
+def prepare_voice(pipeline, spec):
+    """
+    Make a voice spec usable by a KPipeline and return what to pass as voice=.
+    Blends are computed once and cached in the pipeline's own voice cache under the spec
+    string, so the pipeline treats them exactly like a built-in voice (CPU or CUDA).
+    """
+    parts = parse_voice(spec)
+    if len(parts) <= 1:
+        return parts[0][0] if parts else spec
+    cache = getattr(pipeline, 'voices', None)
+    if cache is not None and spec not in cache:
+        blended = None
+        for name, w in parts:
+            pack = pipeline.load_single_voice(name) * w
+            blended = pack if blended is None else blended + pack
+        cache[spec] = blended
+    return spec
+
+
+def auto_cast(casting: Casting, overwrite=False, blends=True):
     """Fill in voice and pitch for every character that hasn't been set by the user."""
     lang = casting.narrator_voice[0]
     lang_voices = ALL_VOICES.get(lang, [])
     narrator_sex = voice_sex(casting.narrator_voice)
     used = Counter({casting.narrator_voice: 1})
+    for c in casting.characters.values():   # voices the user picked count as taken
+        if not c.guessed and not overwrite and c.voice:
+            used[c.voice] += 1
     for c in sorted(casting.characters.values(), key=lambda c: -c.mentions):
         if not overwrite and not c.guessed:
             continue
@@ -646,12 +715,15 @@ def auto_cast(casting: Casting, overwrite=False):
             c.pitch = round(shift, 1)
             c.voice = ''
             continue
-        # voices mode: pick the least used preferred voice in the narrator's language
+        # voices mode: pick the least used preferred voice in the narrator's language. Once every
+        # plain voice is taken, use 65/35 blends of two of them, so a big cast stays distinct.
         wanted_sex = sex if sex != 'unknown' else ('male' if narrator_sex == 'female' else 'female')
         prefs = [v for v in PREFERRED.get((wanted_sex, age if age != 'unknown' else 'adult'), []) if v in lang_voices]
         prefs += [v for v in lang_voices if voice_sex(v) == wanted_sex and v not in prefs]
         if not prefs:
             prefs = [casting.narrator_voice]
+        if blends:
+            prefs = prefs + [blend_spec(a, b, 65) for a in prefs for b in prefs if a != b]
         voice = min(prefs, key=lambda v: (used[v], prefs.index(v)))
         used[voice] += 1
         c.voice = voice
@@ -720,7 +792,7 @@ def synth_pitched(pipeline, text, voice, speed, semitones):
 
 def describe_voice(casting, character):
     voice, pitch = casting.voice_for(character)
-    return voice + (f' {pitch:+.1f} st' if pitch else '')
+    return describe_spec(voice) + (f' {pitch:+.1f} st' if pitch else '')
 
 
 def default_cast_path(book_path, output_folder=None):

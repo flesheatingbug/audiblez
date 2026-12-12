@@ -21,10 +21,11 @@ from audiblez.pronunciation import Pronunciation
 from audiblez.voices import voices, flags
 from audiblez.characters import (
     Casting, Character, AGE_GROUPS, SEX_VALUES, ALL_TITLES, build_casting, auto_cast, describe_voice,
-    synth_pitched, default_cast_path,
+    synth_pitched, default_cast_path, parse_voice, blend_spec, prepare_voice,
 )
 
 NARRATOR_CHOICE = '(narrator voice)'
+NO_BLEND_CHOICE = '(no blend)'
 
 
 def all_voice_choices():
@@ -52,10 +53,11 @@ def play_preview(text, voice, pitch, speed=1.0, pronunciations=None, done=None):
             import audiblez.core as core
             pipeline = core.make_pipeline(voice[0])
             spoken = pronunciation.apply(text, pronunciations or [], voice[0])
+            voice_arg = prepare_voice(pipeline, voice)
             if pitch:
-                segs = synth_pitched(pipeline, spoken, voice, speed, pitch)
+                segs = synth_pitched(pipeline, spoken, voice_arg, speed, pitch)
             else:
-                segs = [a for _, _, a in pipeline(spoken, voice=voice, speed=speed)]
+                segs = [a for _, _, a in pipeline(spoken, voice=voice_arg, speed=speed)]
             if not segs:
                 return
             tmp = NamedTemporaryFile(suffix='.wav', delete=False)
@@ -71,7 +73,7 @@ def play_preview(text, voice, pitch, speed=1.0, pronunciations=None, done=None):
 
 class CastDialog(wx.Dialog):
     def __init__(self, parent, casting, narrator_voice, get_texts, book_path=None, speed=1.0, pronunciations=None):
-        super().__init__(parent, title='Characters & Voices', size=(1040, 760),
+        super().__init__(parent, title='Characters & Voices', size=(1060, 840),
                          style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self.casting = casting or Casting(narrator_voice=narrator_voice)
         self.casting.narrator_voice = narrator_voice
@@ -116,7 +118,7 @@ class CastDialog(wx.Dialog):
         # characters table
         self.table = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SUNKEN)
         for i, (name, w) in enumerate([('Character', 170), ('Mentions', 75), ('Lines', 55),
-                                       ('Sex', 80), ('Age', 100), ('Voice', 160)]):
+                                       ('Sex', 80), ('Age', 100), ('Voice', 230)]):
             self.table.InsertColumn(i, name)
             self.table.SetColumnWidth(i, w)
         self.table.Bind(wx.EVT_LIST_ITEM_SELECTED, self.on_row_selected)
@@ -136,9 +138,16 @@ class CastDialog(wx.Dialog):
         self.sex_ctrl = wx.Choice(ed_parent, choices=SEX_VALUES)
         self.age_ctrl = wx.Choice(ed_parent, choices=AGE_GROUPS)
         self.voice_ctrl = wx.ComboBox(ed_parent, choices=all_voice_choices(), style=wx.CB_READONLY)
+        self.blend_ctrl = wx.ComboBox(ed_parent, choices=[NO_BLEND_CHOICE] + all_voice_choices()[1:],
+                                      style=wx.CB_READONLY)
+        self.blend_ctrl.SetToolTip('Mix a second voice into the first to make a new voice.\n'
+                                   'Pick voices of the same language for best results.')
+        self.mix_ctrl = wx.Slider(ed_parent, value=65, minValue=10, maxValue=90,
+                                  style=wx.SL_HORIZONTAL | wx.SL_VALUE_LABEL)
+        self.mix_ctrl.SetToolTip('How much of the first voice is in the mix (%)')
         self.pitch_ctrl = wx.SpinCtrlDouble(ed_parent, min=-12, max=12, inc=0.5, initial=0)
         self.pitch_ctrl.SetToolTip('Semitones. Negative = deeper, positive = higher.')
-        self.sample_ctrl = wx.TextCtrl(ed_parent, style=wx.TE_MULTILINE, size=(-1, 60))
+        self.sample_ctrl = wx.TextCtrl(ed_parent, style=wx.TE_MULTILINE, size=(-1, 44))
         say_row = wx.Panel(ed_parent)
         say_sizer = wx.BoxSizer(wx.HORIZONTAL)
         say_row.SetSizer(say_sizer)
@@ -154,12 +163,14 @@ class CastDialog(wx.Dialog):
         say_sizer.Add(self.hear_name_btn, 0)
         for label, ctrl in [('Name', self.name_ctrl), ('Say name as', say_row), ('Also called', self.aliases_ctrl),
                             ('Sex', self.sex_ctrl), ('Age', self.age_ctrl), ('Voice', self.voice_ctrl),
+                            ('Blend with', self.blend_ctrl), ('% first voice', self.mix_ctrl),
                             ('Pitch', self.pitch_ctrl), ('Preview line', self.sample_ctrl)]:
             grid.Add(wx.StaticText(ed_parent, label=label + ':'), 0, wx.ALIGN_CENTER_VERTICAL)
             grid.Add(ctrl, 1, wx.EXPAND)
         for ctrl, evt in [(self.name_ctrl, wx.EVT_TEXT), (self.aliases_ctrl, wx.EVT_TEXT),
                           (self.sex_ctrl, wx.EVT_CHOICE), (self.age_ctrl, wx.EVT_CHOICE),
                           (self.voice_ctrl, wx.EVT_COMBOBOX), (self.pitch_ctrl, wx.EVT_SPINCTRLDOUBLE),
+                          (self.blend_ctrl, wx.EVT_COMBOBOX), (self.mix_ctrl, wx.EVT_SLIDER),
                           (self.sample_ctrl, wx.EVT_TEXT)]:
             ctrl.Bind(evt, self.on_edit)
 
@@ -335,6 +346,9 @@ class CastDialog(wx.Dialog):
                      self.pitch_ctrl, self.sample_ctrl, self.preview_btn, self.say_ctrl, self.hear_name_btn):
             ctrl.Enable(on)
         self.voice_ctrl.Enable(on and self.casting.mode == 'voices')
+        self.blend_ctrl.Enable(on and self.casting.mode == 'voices')
+        self.mix_ctrl.Enable(on and self.casting.mode == 'voices'
+                             and self.blend_ctrl.GetValue() not in ('', NO_BLEND_CHOICE))
 
     # ------------------------------------------------------------------ handlers
     def on_scan(self, event):
@@ -387,7 +401,14 @@ class CastDialog(wx.Dialog):
         self.aliases_ctrl.SetValue(', '.join(c.aliases))
         self.sex_ctrl.SetStringSelection(c.sex if c.sex in SEX_VALUES else 'unknown')
         self.age_ctrl.SetStringSelection(c.age if c.age in AGE_GROUPS else 'unknown')
-        self.voice_ctrl.SetValue(choice_from_voice(c.voice))
+        parts = parse_voice(c.voice)
+        self.voice_ctrl.SetValue(choice_from_voice(parts[0][0] if parts else ''))
+        if len(parts) > 1:
+            self.blend_ctrl.SetValue(choice_from_voice(parts[1][0]))
+            self.mix_ctrl.SetValue(int(round(parts[0][1] * 100)))
+        else:
+            self.blend_ctrl.SetValue(NO_BLEND_CHOICE)
+            self.mix_ctrl.SetValue(65)
         self.pitch_ctrl.SetValue(c.pitch)
         self.sample_ctrl.SetValue(c.sample or f'Hello, my name is {self.spoken_name(c.name)}.')
         p = self.find_pron(self.name_pron_word(c))
@@ -407,7 +428,13 @@ class CastDialog(wx.Dialog):
         c.aliases = [a.strip() for a in self.aliases_ctrl.GetValue().split(',') if a.strip()]
         c.sex = self.sex_ctrl.GetStringSelection() or 'unknown'
         c.age = self.age_ctrl.GetStringSelection() or 'unknown'
-        c.voice = voice_from_choice(self.voice_ctrl.GetValue())
+        first = voice_from_choice(self.voice_ctrl.GetValue())
+        blend = self.blend_ctrl.GetValue()
+        second = '' if blend == NO_BLEND_CHOICE else voice_from_choice(blend)
+        if not first and second:
+            first = self.casting.narrator_voice   # "(narrator voice)" blended with another
+        c.voice = blend_spec(first, second, self.mix_ctrl.GetValue()) if first else ''
+        self.mix_ctrl.Enable(bool(second) and self.casting.mode == 'voices')
         c.pitch = float(self.pitch_ctrl.GetValue())
         c.sample = self.sample_ctrl.GetValue()
         c.guessed = False

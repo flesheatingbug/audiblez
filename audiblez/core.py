@@ -346,7 +346,7 @@ def gen_audio_segments_cast(pipeline, text, casting, speed, stats=None, max_sent
     dialogue split, so speaker names in the text still match the cast.
     Characters whose voice is in another language get their own KPipeline.
     """
-    from audiblez.characters import split_dialogue, synth_pitched
+    from audiblez.characters import split_dialogue, synth_pitched, prepare_voice
     nlp = _load_sentencizer()
     pipelines = {pipeline.lang_code: pipeline}
     audio_segments = []
@@ -361,6 +361,7 @@ def gen_audio_segments_cast(pipeline, text, casting, speed, stats=None, max_sent
         if lang_code not in pipelines:
             pipelines[lang_code] = make_pipeline(lang_code)
         pipe = pipelines[lang_code]
+        voice = prepare_voice(pipe, voice)   # blends like "bm_george:65+bm_lewis:35"
         # English: Kokoro chunks long text itself and keeps "Mr. Darcy" together; others need splitting.
         chunks = [seg.text] if lang_code in 'ab' else split_sentences(nlp, seg.text, lang_code)
         for sent_text in chunks:
