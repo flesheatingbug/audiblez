@@ -73,7 +73,8 @@ def set_espeak_library():
 
 def main(file_path, voice, pick_manually, speed, output_folder='.',
          max_chapters=None, max_sentences=None, selected_chapters=None, post_event=None,
-         pronunciations=None, pronunciations_file=None):
+         pronunciations=None, pronunciations_file=None, casting=None):
+    """casting: optional audiblez.characters.Casting with per-character voices/pitch."""
     if post_event: post_event('CORE_STARTED')
     if pronunciations is None:
         pronunciations = pronunciation.load_for_book(file_path, pronunciations_file)
@@ -104,6 +105,9 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
             selected_chapters = find_good_chapters(document_chapters)
     print_selected_chapters(document_chapters, selected_chapters)
     texts = [c.extracted_text for c in selected_chapters]
+    if casting:
+        casting.narrator_voice = voice
+        print_casting(casting)
 
     has_ffmpeg = shutil.which('ffmpeg') is not None
     if not has_ffmpeg:
@@ -126,7 +130,8 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
         if max_chapters and i > max_chapters: break
         text = chapter.extracted_text
         xhtml_file_name = chapter.get_name().replace(' ', '_').replace('/', '_').replace('\\', '_')
-        chapter_wav_path = Path(output_folder) / filename.replace(extension, f'_chapter_{i}_{voice}_{xhtml_file_name}.wav')
+        voice_tag = f'{voice}_cast' if casting else voice
+        chapter_wav_path = Path(output_folder) / filename.replace(extension, f'_chapter_{i}_{voice_tag}_{xhtml_file_name}.wav')
         chapter_wav_files.append(chapter_wav_path)
         if Path(chapter_wav_path).exists():
             print(f'File for chapter {i} already exists. Skipping')
@@ -143,9 +148,14 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
             text = f'{title} – {creator}.\n\n' + text
         start_time = time.time()
         if post_event: post_event('CORE_CHAPTER_STARTED', chapter_index=chapter.chapter_index)
-        audio_segments = gen_audio_segments(
-            pipeline, text, voice, speed, stats, post_event=post_event, max_sentences=max_sentences,
-            pronunciations=pronunciations)
+        if casting:
+            audio_segments = gen_audio_segments_cast(
+                pipeline, text, casting, speed, stats, post_event=post_event, max_sentences=max_sentences,
+                pronunciations=pronunciations)
+        else:
+            audio_segments = gen_audio_segments(
+                pipeline, text, voice, speed, stats, post_event=post_event, max_sentences=max_sentences,
+                pronunciations=pronunciations)
         if audio_segments:
             final_audio = np.concatenate(audio_segments)
             soundfile.write(chapter_wav_path, final_audio, sample_rate)
@@ -163,6 +173,14 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
         create_index_file(title, creator, chapter_wav_files, output_folder)
         create_m4b(chapter_wav_files, filename, cover_image, output_folder)
         if post_event: post_event('CORE_FINISHED')
+
+
+def print_casting(casting):
+    from audiblez.characters import describe_voice
+    print(f'Character voices ({casting.mode} mode, narrator {casting.narrator_voice}):')
+    print(tabulate([[c.name, c.lines, c.display_sex(), c.display_age(), describe_voice(casting, c)]
+                    for c in casting.characters.values()],
+                   headers=['Character', 'Lines', 'Sex', 'Age', 'Voice']))
 
 
 def find_cover(book):
@@ -211,14 +229,14 @@ def split_long_sentence(text, max_length=400):
     return parts
 
 
-def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=None, post_event=None,
-                       pronunciations=None):
+def _load_sentencizer():
     nlp = spacy.load('xx_ent_wiki_sm')
     nlp.add_pipe('sentencizer')
-    audio_segments = []
-    doc = nlp(text)
-    lang_code = voice[0]
+    return nlp
 
+
+def split_sentences(nlp, text, lang_code):
+    doc = nlp(text)
     if lang_code in 'ab':
         sentences = [s.text for s in doc.sents]
     else:
@@ -231,19 +249,71 @@ def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=N
                 sentences.extend(sents)
             else:
                 sentences.append(sent.text)
+    return sentences
+
+
+def _update_stats(stats, n_chars, post_event):
+    if not stats:
+        return
+    stats.processed_chars += n_chars
+    stats.progress = stats.processed_chars * 100 // stats.total_chars
+    stats.eta = strfdelta((stats.total_chars - stats.processed_chars) / stats.chars_per_sec)
+    if post_event: post_event('CORE_PROGRESS', stats=stats)
+    print(f'Estimated time remaining: {stats.eta}')
+    print('Progress:', f'{stats.progress}%\n')
+
+
+def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=None, post_event=None,
+                       pronunciations=None):
+    nlp = _load_sentencizer()
+    audio_segments = []
+    lang_code = voice[0]
+    sentences = split_sentences(nlp, text, lang_code)
 
     for i, sent_text in enumerate(sentences):
         if max_sentences and i > max_sentences: break
         spoken_text = pronunciation.apply(sent_text, pronunciations, lang_code)
         for gs, ps, audio in pipeline(spoken_text, voice=voice, speed=speed, split_pattern=r'\n\n\n'):
             audio_segments.append(audio)
-        if stats:
-            stats.processed_chars += len(sent_text)
-            stats.progress = stats.processed_chars * 100 // stats.total_chars
-            stats.eta = strfdelta((stats.total_chars - stats.processed_chars) / stats.chars_per_sec)
-            if post_event: post_event('CORE_PROGRESS', stats=stats)
-            print(f'Estimated time remaining: {stats.eta}')
-            print('Progress:', f'{stats.progress}%\n')
+        _update_stats(stats, len(sent_text), post_event)
+    return audio_segments
+
+
+def gen_audio_segments_cast(pipeline, text, casting, speed, stats=None, max_sentences=None, post_event=None,
+                            pronunciations=None):
+    """
+    Like gen_audio_segments, but splits the text into narration and dialogue, reads each
+    character's lines with their own voice / pitch. Pronunciations are applied after the
+    dialogue split, so speaker names in the text still match the cast.
+    Characters whose voice is in another language get their own KPipeline.
+    """
+    from audiblez.characters import split_dialogue, synth_pitched
+    nlp = _load_sentencizer()
+    pipelines = {pipeline.lang_code: pipeline}
+    audio_segments = []
+    n_sent = 0
+    for seg in split_dialogue(text, casting):
+        character = casting.characters.get(seg.speaker) if seg.is_dialogue else None
+        if seg.is_dialogue and character is None and casting.unknown_speaker_voice:
+            voice, pitch = casting.unknown_speaker_voice, casting.unknown_speaker_pitch
+        else:
+            voice, pitch = casting.voice_for(character)
+        lang_code = voice[0]
+        if lang_code not in pipelines:
+            pipelines[lang_code] = KPipeline(lang_code=lang_code)
+        pipe = pipelines[lang_code]
+        # English: Kokoro chunks long text itself and keeps "Mr. Darcy" together; others need splitting.
+        chunks = [seg.text] if lang_code in 'ab' else split_sentences(nlp, seg.text, lang_code)
+        for sent_text in chunks:
+            n_sent += 1
+            if max_sentences and n_sent > max_sentences: return audio_segments
+            spoken = pronunciation.apply(sent_text, pronunciations, lang_code)
+            if pitch:
+                audio_segments.extend(synth_pitched(pipe, spoken, voice, speed, pitch))
+            else:
+                for gs, ps, audio in pipe(spoken, voice=voice, speed=speed, split_pattern=r'\n\n\n'):
+                    audio_segments.append(audio)
+            _update_stats(stats, len(sent_text), post_event)
     return audio_segments
 
 

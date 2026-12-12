@@ -179,3 +179,29 @@ to use the GUI, run:
 by [Claudio Santini](https://claudio.uk) in 2025, distributed under MIT licence.
 
 Related Article: [Audiblez v4: Generate Audiobooks from E-books](https://claudio.uk/posts/audiblez-v4.html)
+
+## Character voices (fork feature)
+
+Audiblez can scan a book for its characters, guess each one's sex and age, and read their dialogue
+with a different voice, or with the narrator's voice pitch-shifted per character. It works together
+with the name pronunciation list above (pronunciations are applied to every voice).
+
+**GUI:** open a book, select chapters, then click **🎭 Characters & Voices…** under *Audiobook Parameters*.
+Press **Scan book for characters**, review the list (values ending in `?` are guesses), change any
+sex/age/voice/pitch, preview, and press **Use this cast**. Casts can be saved and
+loaded as `.cast.json` files.
+
+**CLI:**
+```bash
+audiblez book.epub -v af_sky --scan                  # writes book.cast.json and prints the cast
+audiblez book.epub -v af_sky --scan --single-voice   # one voice, pitch-shifted per character
+audiblez book.epub -v af_sky --cast book.cast.json   # synthesize using the (edited) cast
+audiblez book.epub -v af_sky --cast auto            # scan and cast in one go
+```
+
+How it works: names are found next to speech verbs ("said Darcy", "Elizabeth replied") and from
+capitalised mentions; sex from titles, common first names and nearby pronouns; age from words like
+"old", "the boy", "aged ten". Each quote is attributed by its speech tag, a "he said"/"she said"
+pronoun, "the old man said", or the back-and-forth of a conversation. Unattributed lines are read
+by the narrator. Pitch shifting asks Kokoro to speak slower and then resamples the audio, so the
+length stays the same with no extra dependencies.

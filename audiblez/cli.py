@@ -9,6 +9,12 @@ def cli_main():
     voices_str = ', '.join(voices)
     epilog = ('example:\n' +
               '  audiblez book.epub -l en-us -v af_sky\n\n' +
+              'character voices:\n' +
+              '  audiblez book.epub --scan                 # list characters, write book.cast.json, exit\n' +
+              '  audiblez book.epub --scan --single-voice  # same, but one voice pitch-shifted per character\n' +
+              '  (edit book.cast.json: voices, pitch, sex/age, pronunciations)\n' +
+              '  audiblez book.epub --cast book.cast.json  # synthesize with the cast\n' +
+              '  audiblez book.epub --cast auto              # scan and cast in one go\n\n' +
               'to run GUI just run:\n'
               '  audiblez-ui\n\n' +
               'available voices:\n' +
@@ -24,11 +30,31 @@ def cli_main():
                         help='Pronunciation list, one "Name = sounds like" per line '
                              '(default: <book>.pronunciations.txt next to the epub, if present)')
     parser.add_argument('-o', '--output', default='.', help='Output folder for the audiobook and temporary files', metavar='FOLDER')
+    parser.add_argument('--scan', default=False, action='store_true',
+                        help='Scan the book for characters, guess sex and age, auto-assign voices, '
+                             'write <book>.cast.json and exit')
+    parser.add_argument('--single-voice', default=False, action='store_true',
+                        help='With --scan or --cast auto: use the narrator voice for everyone, pitch-shifted per character')
+    parser.add_argument('--cast', metavar='FILE',
+                        help='Use per-character voices from a cast file made by --scan, or "auto" to scan and cast now')
 
     if len(sys.argv) == 1:
         parser.print_help(sys.stderr)
         sys.exit(1)
     args = parser.parse_args()
+
+    mode = 'pitch' if args.single_voice else 'voices'
+
+    if args.scan:
+        from audiblez.characters import scan_book, default_cast_path
+        from audiblez.core import print_casting
+        casting = scan_book(args.epub_file_path, narrator_voice=args.voice, mode=mode)
+        out = default_cast_path(args.epub_file_path, args.output if args.output != '.' else None)
+        casting.save(out)
+        print_casting(casting)
+        print(f'\nSex and age marked with "?" are guesses. Edit {out} and run:\n'
+              f'  audiblez "{args.epub_file_path}" -v {args.voice} --cast "{out}"')
+        return
 
     if args.cuda:
         import torch.cuda
@@ -38,9 +64,21 @@ def cli_main():
         else:
             print('CUDA GPU not available. Defaulting to CPU')
 
-    from core import main
+    casting = None
+    if args.cast:
+        from audiblez.characters import Casting, scan_book
+        if args.cast == 'auto':
+            casting = scan_book(args.epub_file_path, narrator_voice=args.voice, mode=mode)
+        else:
+            casting = Casting.load(args.cast)
+            if args.single_voice and casting.mode != 'pitch':
+                from audiblez.characters import auto_cast
+                casting.mode = 'pitch'
+                auto_cast(casting)  # fill in pitch offsets for characters still marked as guesses
+
+    from audiblez.core import main
     main(args.epub_file_path, args.voice, args.pick, args.speed, args.output,
-         pronunciations_file=args.pronunciations)
+         pronunciations_file=args.pronunciations, casting=casting)
 
 
 if __name__ == '__main__':
