@@ -25,6 +25,11 @@ export GTK_EXE_PREFIX="$PREFIX" GTK_DATA_PREFIX="$PREFIX"
 export GTK_IM_MODULE_FILE="$CACHE/immodules.cache"
 [ -f "$GTK_IM_MODULE_FILE" ] || : > "$GTK_IM_MODULE_FILE"
 unset GTK_MODULES GTK3_MODULES GTK_PATH
+# Paths compiled into the bundled libraries point at the build machine; aim them at the bundle.
+export XKB_CONFIG_ROOT="${XKB_CONFIG_ROOT:-$PREFIX/share/X11/xkb}"   # keyboard maps (Wayland)
+export XKB_CONFIG_EXTRA_PATH="${XKB_CONFIG_EXTRA_PATH:-/etc/xkb}"
+export XLOCALEDIR="${XLOCALEDIR:-$PREFIX/share/X11/locale}"
+export DBUS_SYSTEM_BUS_ADDRESS="${DBUS_SYSTEM_BUS_ADDRESS:-unix:path=/run/dbus/system_bus_socket}"
 export XDG_DATA_DIRS="$PREFIX/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 if [ -z "$FONTCONFIG_FILE" ]; then
   if [ -f /etc/fonts/fonts.conf ]; then export FONTCONFIG_FILE=/etc/fonts/fonts.conf
