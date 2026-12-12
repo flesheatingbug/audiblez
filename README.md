@@ -1,4 +1,58 @@
-# Audiblez: Generate  audiobooks from e-books
+# Audiblez with character voices
+
+This is a fork of [**audiblez** by Claudio Santini](https://github.com/santinic/audiblez), which turns
+`.epub` e-books into `.m4b` audiobooks with the [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M)
+voices. The original program and most of its code are his. It is MIT licensed, and so is this fork.
+Upstream's own documentation follows below the fork notes.
+
+## What this fork adds
+
+- **Character scan.** Finds the people in a book, guesses each one's sex and age, and shows the
+  guesses for you to correct ([details](#character-voices)).
+- **Voice casting.** Every character can read their own dialogue in a different Kokoro voice, or
+  everyone can share the narrator's voice with a per-character **pitch shift**. Casts are saved as
+  `.cast.json`. In the GUI it's the **🎭 Characters & Voices…** dialog; on the command line,
+  `--scan`, `--cast FILE|auto` and `--single-voice`.
+- **Name pronunciations.** A per-book list (`Name = sounds like`) fixes how names are said, editable
+  in the GUI with a 🔊 button to hear each one in that character's voice
+  ([details](#custom-name-pronunciations)).
+- **UK English by default.** The GUI starts with a British narrator (`bf_emma`).
+- **Linux AppImage.** One download with everything bundled, see below.
+- **Fixes:**
+  - M4B export works with distro ffmpeg builds that lack `libfdk_aac` (Arch, Ubuntu) by falling
+    back to ffmpeg's own AAC encoder. It also handles relative output folders and apostrophes in
+    paths, and keeps the chapter files if joining fails.
+  - espeak-ng is found on Arch (`/usr/lib`) and Fedora (`/usr/lib64`), with a fallback to the copy
+    that ships with Kokoro.
+  - spaCy models install correctly in `uv` virtual environments.
+  - Chapters left empty by an interrupted run are synthesized again.
+
+## Linux AppImage
+
+Download `Audiblez-*-x86_64.AppImage` from the
+[Releases page](https://github.com/flesheatingbug/audiblez/releases). It bundles Python, PyTorch
+(CPU), Kokoro, the spaCy models, wxPython/GTK, ffmpeg and espeak-ng, so nothing else needs installing.
+
+```bash
+chmod +x Audiblez-*-x86_64.AppImage
+./Audiblez-*-x86_64.AppImage                                   # graphical interface
+./Audiblez-*-x86_64.AppImage book.epub -v bf_emma --cast auto  # command line, same flags as audiblez
+```
+
+- The Kokoro model (about 330 MB) downloads on first use.
+- It needs FUSE 2 (`sudo pacman -S fuse2` on Arch), or run it with `APPIMAGE_EXTRACT_AND_RUN=1`.
+- It runs on the CPU only (`--cuda` does nothing), using half your cores. Set `AUDIBLEZ_THREADS=N`
+  to change that.
+- If your PC crashes or reboots during synthesis, your CPU may be unstable under AVX-512 load
+  (often from PBO/Curve Optimizer or undervolt tuning). `AUDIBLEZ_SAFE_CPU=1` uses AVX2 instead.
+- Build it yourself with `packaging/appimage/build.sh`. See [packaging/appimage](packaging/appimage/README.md).
+
+To install from source instead: `pip install git+https://github.com/flesheatingbug/audiblez`, plus
+`ffmpeg` and `espeak-ng` from your package manager, and `wxpython` for the GUI.
+
+---
+
+# Upstream: Audiblez, generate audiobooks from e-books
 
 [![Installing via pip and running](https://github.com/santinic/audiblez/actions/workflows/pip-install.yaml/badge.svg)](https://github.com/santinic/audiblez/actions/workflows/pip-install.yaml)
 [![Git clone and run](https://github.com/santinic/audiblez/actions/workflows/git-clone-and-run.yml/badge.svg)](https://github.com/santinic/audiblez/actions/workflows/git-clone-and-run.yml)
@@ -151,24 +205,26 @@ To do so, you can use `--pick` to interactively choose the chapters to convert (
 For all the options available, you can check the help page `audiblez --help`:
 
 ```
-usage: audiblez [-h] [-v VOICE] [-p] [-s SPEED] [-c] [-o FOLDER] epub_file_path
-
-positional arguments:
-  epub_file_path        Path to the epub file
+usage: audiblez [-h] [-v VOICE] [-p] [-s SPEED] [-c] [-n FILE] [-o FOLDER]
+                [--scan] [--single-voice] [--cast FILE]
+                epub_file_path
 
 options:
-  -h, --help            show this help message and exit
-  -v VOICE, --voice VOICE
-                        Choose narrating voice: a, b, e, f, h, i, j, p, z
-  -p, --pick            Interactively select which chapters to read in the audiobook
-  -s SPEED, --speed SPEED
-                        Set speed from 0.5 to 2.0
-  -c, --cuda            Use GPU via Cuda in Torch if available
+  -v VOICE, --voice VOICE   Choose narrating voice: a, b, e, f, h, i, j, p, z
+  -p, --pick                Interactively select which chapters to read
+  -s SPEED, --speed SPEED   Set speed from 0.5 to 2.0
+  -c, --cuda                Use GPU via Cuda in Torch if available
+  -n FILE, --pronunciations FILE
+                            Pronunciation list, one "Name = sounds like" per line
+                            (default: <book>.pronunciations.txt next to the epub)
   -o FOLDER, --output FOLDER
-                        Output folder for the audiobook and temporary files
-
-example:
-  audiblez book.epub -l en-us -v af_sky
+                            Output folder for the audiobook and temporary files
+  --scan                    Scan the book for characters, guess sex and age,
+                            auto-assign voices, write <book>.cast.json and exit
+  --single-voice            With --scan or --cast auto: use the narrator voice for
+                            everyone, pitch-shifted per character
+  --cast FILE               Use per-character voices from a cast file made by
+                            --scan, or "auto" to scan and cast now
 
 to use the GUI, run:
   audiblez-ui
@@ -180,7 +236,7 @@ by [Claudio Santini](https://claudio.uk) in 2025, distributed under MIT licence.
 
 Related Article: [Audiblez v4: Generate Audiobooks from E-books](https://claudio.uk/posts/audiblez-v4.html)
 
-## Character voices (fork feature)
+## Character voices
 
 Audiblez can scan a book for its characters, guess each one's sex and age, and read their dialogue
 with a different voice, or with the narrator's voice pitch-shifted per character. It works together
