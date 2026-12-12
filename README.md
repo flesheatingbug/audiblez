@@ -255,6 +255,12 @@ audiblez book.epub -v af_sky --cast book.cast.json   # synthesize using the (edi
 audiblez book.epub -v af_sky --cast auto            # scan and cast in one go
 ```
 
+Pause and resume: in the GUI, **⏸ Pause** stops after the current sentence and keeps
+everything made so far (finished chapters, plus the chapter in progress in a `.parts` folder).
+Press **▶ Resume** to carry on, or reopen the book later and accept the offer to restore its
+voice, speed, chapters, output folder and cast. Closing the window while it runs pauses first.
+On the command line, Ctrl+C pauses the same way; run the same command again to resume.
+
 Voice blends: a character's `voice` in the cast file can mix two Kokoro voices, e.g.
 `"voice": "bm_george:60+bm_lewis:40"` (percentages). In the GUI use **Blend with** and the
 **% first voice** slider. Auto-casting gives the main characters plain voices and, once those

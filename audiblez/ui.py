@@ -19,13 +19,15 @@ from pathlib import Path
 
 from audiblez.voices import voices, flags
 from audiblez import pronunciation
+from audiblez import session
 
 EVENTS = {
     'CORE_STARTED': NewEvent(),
     'CORE_PROGRESS': NewEvent(),
     'CORE_CHAPTER_STARTED': NewEvent(),
     'CORE_CHAPTER_FINISHED': NewEvent(),
-    'CORE_FINISHED': NewEvent()
+    'CORE_FINISHED': NewEvent(),
+    'CORE_STOPPED': NewEvent(),
 }
 
 border = 5
@@ -49,6 +51,10 @@ class MainWindow(wx.Frame):
         self.Bind(EVENTS['CORE_CHAPTER_FINISHED'][1], self.on_core_chapter_finished)
         self.Bind(EVENTS['CORE_PROGRESS'][1], self.on_core_progress)
         self.Bind(EVENTS['CORE_FINISHED'][1], self.on_core_finished)
+        self.Bind(EVENTS['CORE_STOPPED'][1], self.on_core_stopped)
+        self.Bind(wx.EVT_CLOSE, self.on_close)
+        self.stop_event = None
+        self.last_saved_progress = 0
 
         self.create_menu()
         self.create_layout()
@@ -95,10 +101,58 @@ class MainWindow(wx.Frame):
         self.progress_bar_label.SetLabel(f"Synthesis Progress: {event.stats.progress}%")
         self.eta_label.SetLabel(f"Estimated Time Remaining: {event.stats.eta}")
         self.synth_panel.Layout()
+        if event.stats.progress >= self.last_saved_progress + 1:   # keep the session's % fresh
+            self.last_saved_progress = event.stats.progress
+            session.update_progress(self.selected_file_path, self.output_folder_text_ctrl.GetValue(),
+                                    event.stats.progress)
 
     def on_core_finished(self, event):
         self.synthesis_in_progress = False
+        self.pause_button.Hide()
+        self.start_button.SetLabel("🚀 Start Audiobook Synthesis")
+        self.synth_panel.Layout()
+        session.clear(self.selected_file_path, self.output_folder_text_ctrl.GetValue())
         self.open_folder_with_explorer(self.output_folder_text_ctrl.GetValue())
+
+    def on_core_stopped(self, event):
+        """Synthesis paused (or failed): let the user change nothing important and resume."""
+        self.synthesis_in_progress = False
+        self.pause_button.Hide()
+        self.pause_button.Enable()
+        self.pause_button.SetLabel("⏸ Pause")
+        self.start_button.SetLabel("▶ Resume Synthesis")
+        self.start_button.Enable()
+        self.start_button.Show()
+        self.params_panel.Enable()
+        self.table.EnableCheckBoxes(True)
+        for i, chapter in enumerate(self.document_chapters):
+            self.table.SetItem(i, 0, '')
+            self.table.CheckItem(i, chapter.is_selected)
+            if self.table.GetItemText(i, 3) in ('Planned', '⏳ In Progress'):
+                self.set_table_chapter_status(i, '⏸ Paused')
+        error = getattr(event, 'error', None)
+        self.eta_label.SetLabel('Stopped by an error, see the terminal. Press Resume to try again.' if error
+                                else 'Paused. Press Resume to continue, now or later.')
+        self.synth_panel.Layout()
+
+    def on_pause(self, event):
+        if self.stop_event is not None:
+            self.stop_event.set()
+            self.pause_button.SetLabel("⏳ Pausing after this sentence…")
+            self.pause_button.Disable()
+            self.synth_panel.Layout()
+
+    def on_close(self, event):
+        thread = getattr(self, 'core_thread', None)
+        if thread is not None and thread.is_alive():
+            if wx.MessageBox('An audiobook is being made. Pause it and quit? You can resume it later.',
+                             'Pause and quit?', wx.YES_NO | wx.ICON_QUESTION) != wx.YES:
+                event.Veto()
+                return
+            self.stop_event.set()
+            with wx.BusyInfo('Saving progress…'):
+                thread.join(timeout=300)
+        event.Skip()
 
     def create_layout(self):
         # Panels layout looks like this:
@@ -300,14 +354,14 @@ class MainWindow(wx.Frame):
         # British English narrator by default
         default_voice = next((v for v in flag_and_voice_list if v.endswith(' bf_emma')), flag_and_voice_list[0])
         self.selected_voice = default_voice
-        voice_dropdown = wx.ComboBox(panel, choices=flag_and_voice_list, value=default_voice)
+        voice_dropdown = self.voice_dropdown = wx.ComboBox(panel, choices=flag_and_voice_list, value=default_voice)
         voice_dropdown.Bind(wx.EVT_COMBOBOX, self.on_select_voice)
         sizer.Add(voice_label, pos=(1, 0), flag=wx.ALL, border=border)
         sizer.Add(voice_dropdown, pos=(1, 1), flag=wx.ALL, border=border)
 
         # Add dropdown for speed
         speed_label = wx.StaticText(panel, label="Speed:")
-        speed_text_input = wx.TextCtrl(panel, value="1.0")
+        speed_text_input = self.speed_text_input = wx.TextCtrl(panel, value="1.0")
         self.selected_speed = '1.0'
         speed_text_input.Bind(wx.EVT_TEXT, self.on_select_speed)
         sizer.Add(speed_label, pos=(2, 0), flag=wx.ALL, border=border)
@@ -371,6 +425,13 @@ class MainWindow(wx.Frame):
         self.start_button = wx.Button(panel, label="🚀 Start Audiobook Synthesis")
         self.start_button.Bind(wx.EVT_BUTTON, self.on_start)
         sizer.Add(self.start_button, 0, wx.ALL, 5)
+
+        self.pause_button = wx.Button(panel, label="⏸ Pause")
+        self.pause_button.SetToolTip('Stop after the current sentence and keep everything made so far.\n'
+                                     'Resume now, or later after reopening the book.')
+        self.pause_button.Bind(wx.EVT_BUTTON, self.on_pause)
+        sizer.Add(self.pause_button, 0, wx.ALL, 5)
+        self.pause_button.Hide()
 
         # Add Stop button
         # self.stop_button = wx.Button(panel, label="⏹️ Stop Synthesis")
@@ -513,6 +574,41 @@ class MainWindow(wx.Frame):
         self.splitter_right.Layout()
         self.splitter.Layout()
 
+        saved = session.load(file_path)
+        if saved:
+            wx.CallAfter(self.offer_resume, saved)
+
+    def offer_resume(self, saved):
+        """A previous run of this book was paused or interrupted: offer to restore its settings."""
+        msg = (f"This book has an unfinished audiobook ({saved.get('progress', 0)}% done, "
+               f"saved {saved.get('saved_at', '')}).\n\n"
+               f"Restore its voice, speed, chapters, output folder and cast so you can resume?")
+        if wx.MessageBox(msg, 'Resume audiobook?', wx.YES_NO | wx.ICON_QUESTION) != wx.YES:
+            return
+        voice = saved.get('voice')
+        if voice:
+            for choice in self.voice_dropdown.GetItems():
+                if choice.endswith(' ' + voice):
+                    self.voice_dropdown.SetValue(choice)
+                    self.selected_voice = choice
+        if saved.get('speed'):
+            self.speed_text_input.ChangeValue(str(saved['speed']))
+            self.selected_speed = float(saved['speed'])
+        if saved.get('output_folder'):
+            self.output_folder_text_ctrl.SetValue(saved['output_folder'])
+        names = set(saved.get('chapters') or [])
+        if names:
+            for i, chapter in enumerate(self.document_chapters):
+                chapter.is_selected = chapter.get_name() in names
+                self.table.CheckItem(i, chapter.is_selected)
+        casting = session.casting_from(saved)
+        if casting is not None:
+            self.casting = casting
+            self.update_characters_status()
+        self.last_saved_progress = saved.get('progress', 0)
+        self.start_button.SetLabel("▶ Resume Synthesis")
+        self.synth_panel.Layout()
+
     def on_table_checked(self, event):
         self.document_chapters[event.GetIndex()].is_selected = True
 
@@ -609,6 +705,13 @@ class MainWindow(wx.Frame):
         selected_chapters = [chapter for chapter in self.document_chapters if chapter.is_selected]
         self.start_button.Disable()
         self.params_panel.Disable()
+        self.stop_event = threading.Event()
+        self.pause_button.SetLabel("⏸ Pause")
+        self.pause_button.Enable()
+        self.pause_button.Show()
+        self.synth_panel.Layout()
+        session.save(file_path, self.output_folder_text_ctrl.GetValue(), voice, speed,
+                     [c.get_name() for c in selected_chapters], self.casting, self.last_saved_progress)
 
         self.table.EnableCheckBoxes(False)
         for chapter_index, chapter in enumerate(self.document_chapters):
@@ -622,7 +725,7 @@ class MainWindow(wx.Frame):
             file_path=file_path, voice=voice, pick_manually=False, speed=speed,
             output_folder=self.output_folder_text_ctrl.GetValue(),
             selected_chapters=selected_chapters,
-            pronunciations=self.pronunciations, casting=self.casting))
+            pronunciations=self.pronunciations, casting=self.casting, stop_event=self.stop_event))
         self.core_thread.start()
 
     def on_open(self, event):
@@ -664,7 +767,12 @@ class CoreThread(threading.Thread):
 
     def run(self):
         from audiblez import core
-        core.main(**self.params, post_event=self.post_event)
+        try:
+            core.main(**self.params, post_event=self.post_event)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self.post_event('CORE_STOPPED', error=str(e))
 
     def post_event(self, event_name, **kwargs):
         # eg. 'EVENT_CORE_PROGRESS' -> EventCoreProgress, EVENT_CORE_PROGRESS
