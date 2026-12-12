@@ -3,8 +3,9 @@ from pathlib import Path
 
 import numpy as np
 
-from audiblez.characters import (Casting, build_casting, split_dialogue, auto_cast,
-                                 synth_pitched, scan_characters)
+from audiblez.characters import (Casting, Character, build_casting, split_dialogue, auto_cast,
+                                 synth_pitched, scan_characters, parse_voice, blend_spec,
+                                 prepare_voice, describe_spec)
 
 STORY = (Path(__file__).parent / 'sample_story.txt').read_text(encoding='utf-8')
 
@@ -91,6 +92,36 @@ class ScanTest(unittest.TestCase):
 
     def test_empty_text(self):
         self.assertEqual(scan_characters(['']), [])
+
+
+class BlendTest(unittest.TestCase):
+    def test_spec_round_trip(self):
+        spec = blend_spec('bm_george', 'bm_lewis', 60)
+        self.assertEqual(spec, 'bm_george:60+bm_lewis:40')
+        self.assertEqual(parse_voice(spec), [('bm_george', 0.6), ('bm_lewis', 0.4)])
+        self.assertEqual(parse_voice('bm_george'), [('bm_george', 1.0)])
+        self.assertEqual(blend_spec('bm_george', None, 60), 'bm_george')
+        self.assertEqual(describe_spec(spec), 'bm_george 60% + bm_lewis 40%')
+
+    def test_prepare_voice_caches_weighted_mix(self):
+        class Pipe:
+            voices = {}
+            def load_single_voice(self, v):
+                return np.array({'a': 1.0, 'b': 3.0}[v])
+        p = Pipe()
+        self.assertEqual(prepare_voice(p, 'a'), 'a')
+        spec = prepare_voice(p, 'a:75+b:25')
+        self.assertAlmostEqual(float(p.voices[spec]), 1.5)
+
+    def test_big_cast_gets_distinct_voices(self):
+        casting = Casting(narrator_voice='bf_emma')
+        for i in range(12):
+            casting.characters[f'Man{i}'] = Character(name=f'Man{i}', mentions=100 - i, sex='male', age='adult')
+        auto_cast(casting)
+        voices = [c.voice for c in casting.characters.values()]
+        self.assertEqual(len(set(voices)), 12)          # only 4 British male voices exist
+        self.assertTrue(all(v.startswith('bm_') for v in voices))
+        self.assertEqual(casting.characters['Man0'].voice.count('+'), 0)  # main characters get plain voices
 
 
 class PitchTest(unittest.TestCase):

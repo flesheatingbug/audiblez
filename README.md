@@ -13,11 +13,20 @@ Upstream's own documentation follows below the fork notes.
   everyone can share the narrator's voice with a per-character **pitch shift**. Casts are saved as
   `.cast.json`. In the GUI it's the **🎭 Characters & Voices…** dialog; on the command line,
   `--scan`, `--cast FILE|auto` and `--single-voice`.
+- **Voice blending.** A character's voice can be a mix of two Kokoro voices (for example 60%
+  `bm_george` + 40% `bm_lewis`), set with **Blend with** and a slider in the GUI or as
+  `"bm_george:60+bm_lewis:40"` in the cast file. Auto-casting uses blends once the plain voices run
+  out, so large casts still sound distinct.
+- **Pause and resume.** Long jobs can be paused and picked up later, even after closing the app,
+  without redoing finished work.
 - **Name pronunciations.** A per-book list (`Name = sounds like`) fixes how names are said, editable
   in the GUI with a 🔊 button to hear each one in that character's voice
   ([details](#custom-name-pronunciations)).
 - **UK English by default.** The GUI starts with a British narrator (`bf_emma`).
 - **Linux AppImage.** One download with everything bundled, see below.
+- **Updates.** **Help → Check for updates** looks at this fork's releases, and the GUI also checks
+  once a day (you can turn that off in the same menu). The AppImage downloads the new version, replaces
+  itself and restarts; other installs are shown the `uv`/`pip` upgrade command.
 - **Fixes:**
   - M4B export works with distro ffmpeg builds that lack `libfdk_aac` (Arch, Ubuntu) by falling
     back to ffmpeg's own AAC encoder. It also handles relative output folders and apostrophes in
@@ -254,6 +263,17 @@ audiblez book.epub -v af_sky --scan --single-voice   # one voice, pitch-shifted 
 audiblez book.epub -v af_sky --cast book.cast.json   # synthesize using the (edited) cast
 audiblez book.epub -v af_sky --cast auto            # scan and cast in one go
 ```
+
+Pause and resume: in the GUI, **⏸ Pause** stops after the current sentence and keeps
+everything made so far (finished chapters, plus the chapter in progress in a `.parts` folder).
+Press **▶ Resume** to carry on, or reopen the book later and accept the offer to restore its
+voice, speed, chapters, output folder and cast. Closing the window while it runs pauses first.
+On the command line, Ctrl+C pauses the same way; run the same command again to resume.
+
+Voice blends: a character's `voice` in the cast file can mix two Kokoro voices, e.g.
+`"voice": "bm_george:60+bm_lewis:40"` (percentages). In the GUI use **Blend with** and the
+**% first voice** slider. Auto-casting gives the main characters plain voices and, once those
+run out, 65/35 blends, so a big cast stays distinct even with only 8 British voices.
 
 How it works: names are found next to speech verbs ("said Darcy", "Elizabeth replied") and from
 capitalised mentions; sex from titles, common first names and nearby pronouns; age from words like

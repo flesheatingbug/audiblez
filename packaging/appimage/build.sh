@@ -8,7 +8,7 @@ REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 WORK="${WORK:-$REPO/build/appimage}"
 APPDIR="$WORK/AppDir"
 PREFIX="$APPDIR/usr/conda"
-VERSION="${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/pyproject.toml" | head -n1)}"
+VERSION="${VERSION:-$(sed -n 's/^__version__ = "\(.*\)".*/\1/p' "$REPO/audiblez/__init__.py" | head -n1)}"
 OUT="$REPO/dist/Audiblez-$VERSION-x86_64.AppImage"
 
 mkdir -p "$WORK" "$REPO/dist"

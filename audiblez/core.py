@@ -126,8 +126,13 @@ def set_espeak_library():
 
 def main(file_path, voice, pick_manually, speed, output_folder='.',
          max_chapters=None, max_sentences=None, selected_chapters=None, post_event=None,
-         pronunciations=None, pronunciations_file=None, casting=None):
-    """casting: optional audiblez.characters.Casting with per-character voices/pitch."""
+         pronunciations=None, pronunciations_file=None, casting=None, stop_event=None):
+    """
+    casting: optional audiblez.characters.Casting with per-character voices/pitch.
+    stop_event: optional threading.Event; when set, synthesis stops after the current sentence
+    and everything made so far stays on disk. Calling main again with the same settings resumes.
+    Returns 'finished' or 'stopped'.
+    """
     if post_event: post_event('CORE_STARTED')
     if pronunciations is None:
         pronunciations = pronunciation.load_for_book(file_path, pronunciations_file)
@@ -201,17 +206,27 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
             text = f'{title} – {creator}.\n\n' + text
         start_time = time.time()
         if post_event: post_event('CORE_CHAPTER_STARTED', chapter_index=chapter.chapter_index)
-        if casting:
-            audio_segments = gen_audio_segments_cast(
-                pipeline, text, casting, speed, stats, post_event=post_event, max_sentences=max_sentences,
-                pronunciations=pronunciations)
-        else:
-            audio_segments = gen_audio_segments(
-                pipeline, text, voice, speed, stats, post_event=post_event, max_sentences=max_sentences,
-                pronunciations=pronunciations)
+        store = ChunkStore(Path(str(chapter_wav_path)[:-4] + '.parts'), stop_event)
+        try:
+            if casting:
+                audio_segments = gen_audio_segments_cast(
+                    pipeline, text, casting, speed, stats, post_event=post_event, max_sentences=max_sentences,
+                    pronunciations=pronunciations, store=store)
+            else:
+                audio_segments = gen_audio_segments(
+                    pipeline, text, voice, speed, stats, post_event=post_event, max_sentences=max_sentences,
+                    pronunciations=pronunciations, store=store)
+        except (SynthesisStopped, KeyboardInterrupt):
+            print(f'\nPaused in chapter {i}. Finished chapters and the part of this chapter done so far '
+                  f'are saved in {output_folder}. Start again with the same settings to resume.')
+            if post_event: post_event('CORE_STOPPED', chapter_index=chapter.chapter_index)
+            return 'stopped'
         if audio_segments:
-            final_audio = np.concatenate(audio_segments)
-            soundfile.write(chapter_wav_path, final_audio, sample_rate)
+            final_audio = np.concatenate([np.asarray(a.cpu() if hasattr(a, 'cpu') else a) for a in audio_segments])
+            tmp_wav = Path(str(chapter_wav_path)[:-4] + '.tmp.wav')
+            soundfile.write(tmp_wav, final_audio, sample_rate)
+            tmp_wav.replace(chapter_wav_path)   # never leave a half-written chapter behind
+            store.done()
             end_time = time.time()
             delta_seconds = end_time - start_time
             chars_per_sec = len(text) / delta_seconds
@@ -231,7 +246,8 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
     if has_ffmpeg and chapter_wav_files:
         create_index_file(title, creator, chapter_wav_files, output_folder)
         create_m4b(chapter_wav_files, filename, cover_image, output_folder)
-        if post_event: post_event('CORE_FINISHED')
+    if post_event: post_event('CORE_FINISHED')
+    return 'finished'
 
 
 def print_casting(casting):
@@ -322,9 +338,59 @@ def _update_stats(stats, n_chars, post_event):
     print('Progress:', f'{stats.progress}%\n')
 
 
+class SynthesisStopped(Exception):
+    """Raised between sentences when the user pauses; finished work is kept on disk."""
+
+
+class ChunkStore:
+    """
+    Keeps a chapter's audio on disk while it is being made, so a paused or crashed run can
+    resume mid-chapter. Sentences are saved in groups of `group` as <folder>/<n>.npy; on
+    resume, saved groups are loaded instead of synthesized. Pausing checks `stop_event`
+    before each sentence; the unsaved part of the current group (at most `group` sentences)
+    is redone on resume.
+    """
+
+    def __init__(self, folder=None, stop_event=None, group=10):
+        self.folder = Path(folder) if folder else None
+        self.stop_event = stop_event
+        self.group = group
+        self.pending = []
+        if self.folder:
+            self.folder.mkdir(parents=True, exist_ok=True)
+
+    def _path(self, g):
+        return self.folder / f'{g:05d}.npy'
+
+    def chunk(self, i, synth):
+        """Audio arrays for sentence i: from disk if its group was saved, else from synth()."""
+        if self.stop_event is not None and self.stop_event.is_set():
+            raise SynthesisStopped()
+        if self.folder is None:
+            return list(synth())
+        g, pos = divmod(i, self.group)
+        if self._path(g).exists():
+            return [np.load(self._path(g))] if pos == 0 else []
+        if pos == 0:
+            self.pending = []
+        audio = [np.asarray(a.cpu() if hasattr(a, 'cpu') else a, dtype=np.float32) for a in synth()]
+        self.pending.extend(audio)
+        if pos == self.group - 1 and self.pending:
+            tmp = self.folder / f'{g:05d}.tmp.npy'
+            np.save(tmp, np.concatenate(self.pending))
+            tmp.replace(self._path(g))
+            self.pending = []
+        return audio
+
+    def done(self):
+        if self.folder and self.folder.exists():
+            shutil.rmtree(self.folder, ignore_errors=True)
+
+
 def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=None, post_event=None,
-                       pronunciations=None):
+                       pronunciations=None, store=None):
     nlp = _load_sentencizer()
+    store = store or ChunkStore()
     audio_segments = []
     lang_code = voice[0]
     sentences = split_sentences(nlp, text, lang_code)
@@ -332,23 +398,40 @@ def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=N
     for i, sent_text in enumerate(sentences):
         if max_sentences and i > max_sentences: break
         spoken_text = pronunciation.apply(sent_text, pronunciations, lang_code)
-        for gs, ps, audio in pipeline(spoken_text, voice=voice, speed=speed, split_pattern=r'\n\n\n'):
-            audio_segments.append(audio)
+        audio_segments.extend(store.chunk(i, lambda: [
+            audio for _, _, audio in pipeline(spoken_text, voice=voice, speed=speed, split_pattern=r'\n\n\n')]))
         _update_stats(stats, len(sent_text), post_event)
     return audio_segments
 
 
+_ABBREV_END = re.compile(r'\b(?:Mr|Mrs|Ms|Dr|St|Mt|Jr|Sr|Prof|Rev|Gen|Col|Capt|Lt|Sgt|vs|etc|[A-Z])\.$')
+
+
+def split_english(text):
+    """Sentence split that keeps 'Mr. Darcy' and 'J. R. R.' together."""
+    out, start = [], 0
+    for m in re.finditer(r'[.!?…]+["”’)\]]*\s+(?=["“‘(]?[A-Z0-9])', text):
+        if _ABBREV_END.search(text[start:m.start() + 1].rstrip('"”’)]')):
+            continue
+        out.append(text[start:m.end()].strip())
+        start = m.end()
+    if text[start:].strip():
+        out.append(text[start:].strip())
+    return out
+
+
 def gen_audio_segments_cast(pipeline, text, casting, speed, stats=None, max_sentences=None, post_event=None,
-                            pronunciations=None):
+                            pronunciations=None, store=None):
     """
     Like gen_audio_segments, but splits the text into narration and dialogue, reads each
     character's lines with their own voice / pitch. Pronunciations are applied after the
     dialogue split, so speaker names in the text still match the cast.
     Characters whose voice is in another language get their own KPipeline.
     """
-    from audiblez.characters import split_dialogue, synth_pitched
+    from audiblez.characters import split_dialogue, synth_pitched, prepare_voice
     nlp = _load_sentencizer()
     pipelines = {pipeline.lang_code: pipeline}
+    store = store or ChunkStore()
     audio_segments = []
     n_sent = 0
     for seg in split_dialogue(text, casting):
@@ -361,17 +444,19 @@ def gen_audio_segments_cast(pipeline, text, casting, speed, stats=None, max_sent
         if lang_code not in pipelines:
             pipelines[lang_code] = make_pipeline(lang_code)
         pipe = pipelines[lang_code]
-        # English: Kokoro chunks long text itself and keeps "Mr. Darcy" together; others need splitting.
-        chunks = [seg.text] if lang_code in 'ab' else split_sentences(nlp, seg.text, lang_code)
+        voice = prepare_voice(pipe, voice)   # blends like "bm_george:65+bm_lewis:35"
+        # Sentence-sized chunks keep pausing responsive; English uses a splitter that keeps "Mr. Darcy".
+        chunks = split_english(seg.text) if lang_code in 'ab' else split_sentences(nlp, seg.text, lang_code)
         for sent_text in chunks:
-            n_sent += 1
-            if max_sentences and n_sent > max_sentences: return audio_segments
+            if max_sentences and n_sent >= max_sentences: return audio_segments
             spoken = pronunciation.apply(sent_text, pronunciations, lang_code)
-            if pitch:
-                audio_segments.extend(synth_pitched(pipe, spoken, voice, speed, pitch))
-            else:
-                for gs, ps, audio in pipe(spoken, voice=voice, speed=speed, split_pattern=r'\n\n\n'):
-                    audio_segments.append(audio)
+
+            def synth(pipe=pipe, spoken=spoken, voice=voice, pitch=pitch):
+                if pitch:
+                    return synth_pitched(pipe, spoken, voice, speed, pitch)
+                return [a for _, _, a in pipe(spoken, voice=voice, speed=speed, split_pattern=r'\n\n\n')]
+            audio_segments.extend(store.chunk(n_sent, synth))
+            n_sent += 1
             _update_stats(stats, len(sent_text), post_event)
     return audio_segments
 
