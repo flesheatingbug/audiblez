@@ -17,7 +17,7 @@ from PIL import Image
 from tempfile import NamedTemporaryFile
 from pathlib import Path
 
-from audiblez.voices import voices, flags
+from audiblez.voices import voice_label, voice_from_label, voice_labels
 from audiblez import pronunciation
 from audiblez import session
 
@@ -348,19 +348,17 @@ class MainWindow(wx.Frame):
         cpu_radio.Bind(wx.EVT_RADIOBUTTON, lambda event: torch.set_default_device('cpu'))
         cuda_radio.Bind(wx.EVT_RADIOBUTTON, lambda event: torch.set_default_device('cuda'))
 
-        # Create a list of voices with flags
-        flag_and_voice_list = []
-        for code, l in voices.items():
-            for v in l:
-                flag_and_voice_list.append(f'{flags[code]} {v}')
+        # Plain-text voice labels, British first (emoji flags render huge in some GTK themes)
+        flag_and_voice_list = voice_labels()
 
-        voice_label = wx.StaticText(panel, label="Voice:")
+        voice_caption = wx.StaticText(panel, label="Voice:")
         # British English narrator by default
-        default_voice = next((v for v in flag_and_voice_list if v.endswith(' bf_emma')), flag_and_voice_list[0])
+        default_voice = voice_label('bf_emma')
         self.selected_voice = default_voice
-        voice_dropdown = self.voice_dropdown = wx.ComboBox(panel, choices=flag_and_voice_list, value=default_voice)
+        voice_dropdown = self.voice_dropdown = wx.ComboBox(panel, choices=flag_and_voice_list, value=default_voice,
+                                                           style=wx.CB_READONLY)
         voice_dropdown.Bind(wx.EVT_COMBOBOX, self.on_select_voice)
-        sizer.Add(voice_label, pos=(1, 0), flag=wx.ALL, border=border)
+        sizer.Add(voice_caption, pos=(1, 0), flag=wx.ALL, border=border)
         sizer.Add(voice_dropdown, pos=(1, 1), flag=wx.ALL, border=border)
 
         # Add dropdown for speed
@@ -592,7 +590,7 @@ class MainWindow(wx.Frame):
         voice = saved.get('voice')
         if voice:
             for choice in self.voice_dropdown.GetItems():
-                if choice.endswith(' ' + voice):
+                if voice_from_label(choice) == voice:
                     self.voice_dropdown.SetValue(choice)
                     self.selected_voice = choice
         if saved.get('speed'):
@@ -657,7 +655,7 @@ class MainWindow(wx.Frame):
         return panel
 
     def get_selected_voice(self):
-        return self.selected_voice.split(' ')[1]
+        return voice_from_label(self.selected_voice)
 
     def get_selected_speed(self):
         return float(self.selected_speed)
@@ -704,7 +702,7 @@ class MainWindow(wx.Frame):
     def on_start(self, event):
         self.synthesis_in_progress = True
         file_path = self.selected_file_path
-        voice = self.selected_voice.split(' ')[1]  # Remove the flag
+        voice = voice_from_label(self.selected_voice)
         speed = float(self.selected_speed)
         selected_chapters = [chapter for chapter in self.document_chapters if chapter.is_selected]
         self.start_button.Disable()

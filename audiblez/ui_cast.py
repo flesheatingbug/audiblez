@@ -18,7 +18,7 @@ import wx
 
 from audiblez import pronunciation
 from audiblez.pronunciation import Pronunciation
-from audiblez.voices import voices, flags
+from audiblez.voices import voice_label, voice_from_label, voice_labels
 from audiblez.characters import (
     Casting, Character, AGE_GROUPS, SEX_VALUES, ALL_TITLES, build_casting, auto_cast, describe_voice,
     synth_pitched, default_cast_path, parse_voice, blend_spec, prepare_voice,
@@ -29,21 +29,17 @@ NO_BLEND_CHOICE = '(no blend)'
 
 
 def all_voice_choices():
-    out = [NARRATOR_CHOICE]
-    for code, lst in voices.items():
-        for v in lst:
-            out.append(f'{flags[code]} {v}')
-    return out
+    return [NARRATOR_CHOICE] + voice_labels()
 
 
 def voice_from_choice(choice):
-    return '' if choice == NARRATOR_CHOICE else choice.split(' ')[-1]
+    return '' if choice in (NARRATOR_CHOICE, NO_BLEND_CHOICE, '') else voice_from_label(choice)
 
 
 def choice_from_voice(voice):
     if not voice:
         return NARRATOR_CHOICE
-    return f'{flags.get(voice[0], "")} {voice}'
+    return voice_label(voice)
 
 
 def play_preview(text, voice, pitch, speed=1.0, pronunciations=None, done=None):
@@ -219,7 +215,7 @@ class CastDialog(wx.Dialog):
             pr_btns.Add(b, 0, wx.RIGHT, 4)
         pr_ed.Add(pr_btns)
         pr_ed.Add(wx.StaticText(pr_parent, label='Saved next to the book when you press "Use this cast".\n'
-                                                 'IPA between slashes only works with 🇬🇧/🇺🇸 voices.'), 0, wx.TOP, 4)
+                                                 'IPA between slashes only works with English (UK/US) voices.'), 0, wx.TOP, 4)
 
         # bottom buttons
         bottom = wx.BoxSizer(wx.HORIZONTAL)
