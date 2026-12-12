@@ -17,6 +17,8 @@ Upstream's own documentation follows below the fork notes.
   `bm_george` + 40% `bm_lewis`), set with **Blend with** and a slider in the GUI or as
   `"bm_george:60+bm_lewis:40"` in the cast file. Auto-casting uses blends once the plain voices run
   out, so large casts still sound distinct.
+- **Pause and resume.** Long jobs can be paused and picked up later, even after closing the app,
+  without redoing finished work.
 - **Name pronunciations.** A per-book list (`Name = sounds like`) fixes how names are said, editable
   in the GUI with a 🔊 button to hear each one in that character's voice
   ([details](#custom-name-pronunciations)).
