@@ -22,6 +22,16 @@ chmod +x Audiblez-*-x86_64.AppImage
 ## Building
 
 `packaging/appimage/build.sh` builds `dist/Audiblez-<version>-x86_64.AppImage` (set `VERSION=` to
-override). It needs only bash, curl and about 8 GB of disk. The `AppImage` GitHub Actions workflow
-runs the same script on a `v*` tag push, or by hand from the Actions tab, and attaches the result
-to the release.
+override). It needs only bash, curl and about 8 GB of disk.
+
+## Releasing
+
+Releases are automatic. To publish a new one:
+
+1. Bump `__version__` in `audiblez/__init__.py` (for example `0.4.9-voices.3`).
+2. Add the release notes as `packaging/release-notes/v<version>.md`.
+3. Merge to `main`.
+
+The `AppImage` workflow sees a version with no tag yet, builds the AppImage, and publishes release
+`v<version>` with it, marked as latest, so the in-app update check finds it. A push that keeps the
+same version does nothing. Pull requests only build the AppImage.
