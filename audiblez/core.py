@@ -102,9 +102,12 @@ def set_espeak_library():
             for pattern in ('/usr/lib/*/libespeak-ng.so*', '/usr/lib/libespeak-ng.so*', '/usr/lib64/libespeak-ng.so*',
                             '/usr/local/lib/libespeak-ng.so*', '/usr/lib/*/libespeak-ng*', '/usr/lib/libespeak-ng*'):
                 candidates += sorted(glob(pattern))
-            if not candidates:
-                raise RuntimeError('libespeak-ng not found in /usr/lib, /usr/lib64 or /usr/local/lib')
-            library = candidates[0]
+            if candidates:
+                library = candidates[0]
+            else:
+                # Fall back to the copy bundled with the espeakng-loader package (a kokoro dependency).
+                import espeakng_loader
+                library = espeakng_loader.get_library_path()
         elif platform.system() == 'Windows':
             library = 'C:\\Program Files*\\eSpeak NG\\libespeak-ng.dll'
         else:
@@ -183,7 +186,7 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
         voice_tag = f'{voice}_cast' if casting else voice
         chapter_wav_path = Path(output_folder) / filename.replace(extension, f'_chapter_{i}_{voice_tag}_{xhtml_file_name}.wav')
         chapter_wav_files.append(chapter_wav_path)
-        if Path(chapter_wav_path).exists():
+        if is_usable_wav(chapter_wav_path):
             print(f'File for chapter {i} already exists. Skipping')
             stats.processed_chars += len(text)
             if post_event:
@@ -219,7 +222,13 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
             print(f'Warning: No audio generated for chapter {i}')
             chapter_wav_files.remove(chapter_wav_path)
 
-    if has_ffmpeg:
+    # Leftovers from an interrupted run can be empty; ffmpeg would choke on them.
+    empty = [p for p in chapter_wav_files if not is_usable_wav(p)]
+    for p in empty:
+        print(f'Warning: skipping empty chapter file {p}')
+    chapter_wav_files = [p for p in chapter_wav_files if p not in empty]
+
+    if has_ffmpeg and chapter_wav_files:
         create_index_file(title, creator, chapter_wav_files, output_folder)
         create_m4b(chapter_wav_files, filename, cover_image, output_folder)
         if post_event: post_event('CORE_FINISHED')
@@ -449,24 +458,48 @@ def strfdelta(tdelta, fmt='{D:02}d {H:02}h {M:02}m {S:02}s'):
     return f.format(fmt, **values)
 
 
+def is_usable_wav(path, min_bytes=1024):
+    """A chapter wav that exists and holds more than a header (interrupted runs leave 0-byte files)."""
+    p = Path(path)
+    return p.exists() and p.stat().st_size >= min_bytes
+
+
+def aac_encoder():
+    """libfdk_aac if this ffmpeg has it (most distro builds don't), else ffmpeg's native aac."""
+    try:
+        out = subprocess.run(['ffmpeg', '-hide_banner', '-encoders'], capture_output=True, text=True).stdout
+    except OSError:
+        return 'aac'
+    return 'libfdk_aac' if 'libfdk_aac' in out else 'aac'
+
+
 def concat_wavs_with_ffmpeg(chapter_files, output_folder, filename):
     wav_list_txt = Path(output_folder) / filename.replace('.epub', '_wav_list.txt')
-    with open(wav_list_txt, 'w') as f:
+    with open(wav_list_txt, 'w', encoding='utf-8') as f:
         for wav_file in chapter_files:
-            f.write(f"file '{wav_file}'\n")
+            # Absolute paths (ffmpeg resolves relative entries against the list's folder),
+            # with single quotes escaped the way the concat demuxer expects.
+            path = str(Path(wav_file).resolve()).replace("'", "'\\''")
+            f.write(f"file '{path}'\n")
     concat_file_path = Path(output_folder) / filename.replace('.epub', '.tmp.mp4')
-    subprocess.run([
+    proc = subprocess.run([
         'ffmpeg', '-y', '-f', 'concat', '-safe', '0', '-i', wav_list_txt,
         # '-c', 'copy',
-        '-c:a',  'libfdk_aac',
+        '-c:a',  aac_encoder(),
         '-b:a',  '192k',
         concat_file_path])
-    Path(wav_list_txt).unlink()
+    Path(wav_list_txt).unlink(missing_ok=True)
+    if proc.returncode != 0 or not Path(concat_file_path).exists():
+        print('\033[91mJoining the chapter files failed (see the ffmpeg output above). '
+              'The chapter .wav files are kept.\033[0m')
+        return None
     return concat_file_path
 
 
 def create_m4b(chapter_files, filename, cover_image, output_folder):
     concat_file_path = concat_wavs_with_ffmpeg(chapter_files, output_folder, filename)
+    if concat_file_path is None:
+        return False
     final_filename = Path(output_folder) / filename.replace('.epub', '.m4b')
     chapters_txt_path = Path(output_folder) / "chapters.txt"
     print('Creating M4B file...')
@@ -502,10 +535,13 @@ def create_m4b(chapter_files, filename, cover_image, output_folder):
         f'{final_filename}'  # Output file
     ])
 
-    Path(concat_file_path).unlink()
+    Path(concat_file_path).unlink(missing_ok=True)
     if proc.returncode == 0:
         print(f'{final_filename} created. Enjoy your audiobook.')
         print('Feel free to delete the intermediary .wav chapter files, the .m4b is all you need.')
+        return True
+    print('\033[91mCreating the .m4b failed (see the ffmpeg output above).\033[0m')
+    return False
 
 
 def probe_duration(file_name):
