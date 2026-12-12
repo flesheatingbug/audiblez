@@ -3,6 +3,8 @@ run-name: Build AppImage ${{ github.ref_name }}
 on:
   push:
     tags: [ 'v*' ]
+  release:
+    types: [ published ]
   workflow_dispatch:
     inputs:
       tag:
@@ -10,6 +12,10 @@ on:
         required: false
 permissions:
   contents: write
+concurrency:
+  # A release made in the web UI fires both the release and the tag push; build once.
+  group: appimage-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: true
 jobs:
   appimage:
     runs-on: ubuntu-24.04
