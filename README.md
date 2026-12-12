@@ -22,6 +22,9 @@ Upstream's own documentation follows below the fork notes.
   ([details](#custom-name-pronunciations)).
 - **UK English by default.** The GUI starts with a British narrator (`bf_emma`).
 - **Linux AppImage.** One download with everything bundled, see below.
+- **Updates.** **Help → Check for updates** looks at this fork's releases, and the GUI also checks
+  once a day (you can turn that off in the same menu). The AppImage downloads the new version, replaces
+  itself and restarts; other installs are shown the `uv`/`pip` upgrade command.
 - **Fixes:**
   - M4B export works with distro ffmpeg builds that lack `libfdk_aac` (Arch, Ubuntu) by falling
     back to ffmpeg's own AAC encoder. It also handles relative output folders and apostrophes in
