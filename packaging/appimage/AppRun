@@ -1,6 +1,7 @@
 #!/bin/bash
 # Entry point of the Audiblez AppImage.
 #   no arguments, or "ui"  -> graphical interface
+#   gpu install|remove|status -> optional CUDA PyTorch download
 #   anything else          -> the audiblez command line (try --help)
 HERE="$(dirname "$(readlink -f "$0")")"
 PREFIX="$HERE/usr/conda"
@@ -17,6 +18,14 @@ export ESPEAK_LIBRARY="${ESPEAK_LIBRARY:-$(ls "$PREFIX"/lib/python3.12/site-pack
 CORES="$(nproc 2>/dev/null || echo 2)"
 THREADS="${AUDIBLEZ_THREADS:-${OMP_NUM_THREADS:-$(( CORES > 1 ? CORES / 2 : 1 ))}}"
 export OMP_NUM_THREADS="$THREADS" OPENBLAS_NUM_THREADS="$THREADS"
+
+# CUDA PyTorch downloaded by "Enable GPU" (GPU menu, or "<AppImage> gpu install"). Used only when an
+# NVIDIA driver is loaded; AUDIBLEZ_GPU=0 forces the bundled CPU build.
+GPU_TORCH="${XDG_DATA_HOME:-$HOME/.local/share}/audiblez/gpu-torch"
+if [ "${AUDIBLEZ_GPU:-1}" != 0 ] && [ -f "$GPU_TORCH/READY" ] && \
+   { [ -e /proc/driver/nvidia/version ] || [ "${AUDIBLEZ_GPU:-}" = force ]; }; then
+  export PYTHONPATH="$GPU_TORCH"
+fi
 
 # AUDIBLEZ_SAFE_CPU=1 keeps PyTorch, oneDNN and OpenBLAS off AVX-512 and uses AVX2 kernels,
 # for CPUs that are unstable under AVX-512 load (e.g. tuned Curve Optimizer/PBO). Slower.
@@ -52,6 +61,7 @@ fi
 
 PY="$PREFIX/bin/python3"
 case "$1" in
+  gpu) shift; exec "$PY" -m audiblez.gpu "$@" ;;
   ""|ui|--ui|--gui) [ -n "$1" ] && shift; exec "$PY" -c 'from audiblez.ui import main; main()' "$@" ;;
   *) exec "$PY" -c 'import sys; sys.argv[0]="audiblez"; from audiblez.cli import cli_main; cli_main()' "$@" ;;
 esac
