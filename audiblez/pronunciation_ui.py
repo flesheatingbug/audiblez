@@ -106,8 +106,7 @@ class PronunciationDialog(wx.Dialog):
                 import numpy as np
                 import soundfile
                 import audiblez.core as core
-                from kokoro import KPipeline
-                pipeline = KPipeline(lang_code=voice[0])
+                pipeline = core.make_pipeline(voice[0])
                 core.load_spacy()
                 segments = core.gen_audio_segments(
                     pipeline, f'{word}. This is {word}.', voice=voice, speed=speed, pronunciations=entries)

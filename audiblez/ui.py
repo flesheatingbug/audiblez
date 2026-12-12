@@ -560,24 +560,28 @@ class MainWindow(wx.Frame):
 
         def generate_preview():
             import audiblez.core as core
-            from kokoro import KPipeline
-            pipeline = KPipeline(lang_code=lang_code)
-            core.load_spacy()
-            text = self.selected_chapter.extracted_text[:300]
-            if len(text) == 0: return
-            audio_segments = core.gen_audio_segments(
-                pipeline,
-                text,
-                voice=self.get_selected_voice(),
-                speed=self.get_selected_speed(),
-                pronunciations=self.pronunciations)
-            final_audio = np.concatenate(audio_segments)
-            tmp_preview_wav_file = NamedTemporaryFile(suffix='.wav', delete=False)
-            soundfile.write(tmp_preview_wav_file, final_audio, core.sample_rate)
-            cmd = ['ffplay', '-autoexit', '-nodisp', tmp_preview_wav_file.name]
-            subprocess.run(cmd)
-            button.SetLabel("🔊 Preview")
-            button.Enable()
+            try:
+                text = self.selected_chapter.extracted_text[:300]
+                if len(text) == 0: return
+                pipeline = core.make_pipeline(lang_code)
+                core.load_spacy()
+                audio_segments = core.gen_audio_segments(
+                    pipeline,
+                    text,
+                    voice=self.get_selected_voice(),
+                    speed=self.get_selected_speed(),
+                    pronunciations=self.pronunciations)
+                final_audio = np.concatenate(audio_segments)
+                tmp_preview_wav_file = NamedTemporaryFile(suffix='.wav', delete=False)
+                soundfile.write(tmp_preview_wav_file, final_audio, core.sample_rate)
+                cmd = ['ffplay', '-autoexit', '-nodisp', tmp_preview_wav_file.name]
+                subprocess.run(cmd)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+            finally:
+                wx.CallAfter(button.SetLabel, "🔊 Preview")
+                wx.CallAfter(button.Enable)
 
         if len(self.preview_threads) > 0:
             for thread in self.preview_threads:

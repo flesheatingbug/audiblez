@@ -32,10 +32,53 @@ from audiblez import pronunciation
 sample_rate = 24000
 
 
+def ensure_spacy_model(name):
+    """
+    Install a spaCy model into the Python that is running audiblez.
+
+    spacy.cli.download can install into the wrong environment (with uv-made venvs it runs
+    `uv pip install` without --python, which lands in whatever venv uv finds first), so we
+    check afterwards and fall back to installing the wheel into sys.executable ourselves.
+    """
+    import importlib
+    import sys
+    if spacy.util.is_package(name):
+        return
+    print(f"Downloading Spacy model {name}...")
+    try:
+        spacy.cli.download(name)
+    except BaseException as e:  # download() calls sys.exit on failure
+        print(f'spacy download of {name} failed: {e}')
+    importlib.invalidate_caches()
+    if spacy.util.is_package(name):
+        return
+    try:
+        from spacy.cli.download import get_compatibility, get_version
+        version = get_version(name, get_compatibility())
+    except Exception:
+        version = '3.8.0'
+    url = (f'https://github.com/explosion/spacy-models/releases/download/'
+           f'{name}-{version}/{name}-{version}-py3-none-any.whl')
+    if shutil.which('uv'):
+        cmd = ['uv', 'pip', 'install', '--python', sys.executable, url]
+    else:
+        cmd = [sys.executable, '-m', 'pip', 'install', url]
+    print('Installing', name, 'with:', ' '.join(cmd))
+    subprocess.run(cmd, check=False)
+    importlib.invalidate_caches()
+    if not spacy.util.is_package(name):
+        print(f'Could not install the spaCy model {name}. Install it by hand with:\n  {" ".join(cmd)}')
+
+
 def load_spacy():
-    if not spacy.util.is_package("xx_ent_wiki_sm"):
-        print("Downloading Spacy model xx_ent_wiki_sm...")
-        spacy.cli.download("xx_ent_wiki_sm")
+    ensure_spacy_model("xx_ent_wiki_sm")
+
+
+def make_pipeline(lang_code):
+    """KPipeline for a language, making sure the spaCy model Kokoro's English G2P needs is installed."""
+    if lang_code in 'ab':
+        ensure_spacy_model('en_core_web_sm')
+    return KPipeline(lang_code=lang_code, repo_id='hexgrad/Kokoro-82M')
 
 
 def set_espeak_library():
@@ -54,7 +97,14 @@ def set_espeak_library():
             except (subprocess.CalledProcessError, FileNotFoundError) as e:
                 raise RuntimeError("Cannot locate Homebrew Cellar. Is 'brew' installed and in PATH?") from e
         elif platform.system() == 'Linux':
-            library = glob('/usr/lib/*/libespeak-ng*')[0]
+            # Debian/Ubuntu: /usr/lib/x86_64-linux-gnu/, Arch: /usr/lib/, Fedora: /usr/lib64/
+            candidates = []
+            for pattern in ('/usr/lib/*/libespeak-ng.so*', '/usr/lib/libespeak-ng.so*', '/usr/lib64/libespeak-ng.so*',
+                            '/usr/local/lib/libespeak-ng.so*', '/usr/lib/*/libespeak-ng*', '/usr/lib/libespeak-ng*'):
+                candidates += sorted(glob(pattern))
+            if not candidates:
+                raise RuntimeError('libespeak-ng not found in /usr/lib, /usr/lib64 or /usr/local/lib')
+            library = candidates[0]
         elif platform.system() == 'Windows':
             library = 'C:\\Program Files*\\eSpeak NG\\libespeak-ng.dll'
         else:
@@ -123,7 +173,7 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
     eta = strfdelta((stats.total_chars - stats.processed_chars) / stats.chars_per_sec)
     print(f'Estimated time remaining (assuming {stats.chars_per_sec} chars/sec): {eta}')
     set_espeak_library()
-    pipeline = KPipeline(lang_code=voice[0])  # a for american or b for british etc.
+    pipeline = make_pipeline(voice[0])  # a for american or b for british etc.
 
     chapter_wav_files = []
     for i, chapter in enumerate(selected_chapters, start=1):
@@ -300,7 +350,7 @@ def gen_audio_segments_cast(pipeline, text, casting, speed, stats=None, max_sent
             voice, pitch = casting.voice_for(character)
         lang_code = voice[0]
         if lang_code not in pipelines:
-            pipelines[lang_code] = KPipeline(lang_code=lang_code)
+            pipelines[lang_code] = make_pipeline(lang_code)
         pipe = pipelines[lang_code]
         # English: Kokoro chunks long text itself and keeps "Mr. Darcy" together; others need splitting.
         chunks = [seg.text] if lang_code in 'ab' else split_sentences(nlp, seg.text, lang_code)
@@ -319,7 +369,7 @@ def gen_audio_segments_cast(pipeline, text, casting, speed, stats=None, max_sent
 
 def gen_text(text, voice='af_heart', output_file='text.wav', speed=1, play=False, pronunciations=None):
     lang_code = voice[:1]
-    pipeline = KPipeline(lang_code=lang_code, repo_id='hexgrad/Kokoro-82M')
+    pipeline = make_pipeline(lang_code)
     load_spacy()
     audio_segments = gen_audio_segments(pipeline, text, voice=voice, speed=speed, pronunciations=pronunciations)
     final_audio = np.concatenate(audio_segments)

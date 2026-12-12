@@ -33,10 +33,10 @@ SPEECH_VERBS = (
     'groaned|gasped|stammered|retorted|suggested|admitted|agreed|explained|told|went on|thought'
 )
 
-MALE_TITLES = {'mr', 'mister', 'sir', 'lord', 'king', 'prince', 'duke', 'earl', 'baron', 'count',
+MALE_TITLES = {'mr', 'mister', 'sir', 'ser', 'lord', 'maester', 'septon', 'khal', 'king', 'prince', 'duke', 'earl', 'baron', 'count',
                'father', 'brother', 'uncle', 'colonel', 'captain', 'major', 'general', 'sergeant',
                'master', 'monsieur', 'señor', 'herr', 'signor', 'don', 'grandpa', 'grandfather'}
-FEMALE_TITLES = {'mrs', 'miss', 'ms', 'lady', 'queen', 'princess', 'duchess', 'countess', 'baroness',
+FEMALE_TITLES = {'mrs', 'miss', 'ms', 'lady', 'septa', 'queen', 'princess', 'duchess', 'countess', 'baroness',
                  'mother', 'sister', 'aunt', 'madam', 'madame', 'mademoiselle', 'señora', 'frau',
                  'signora', 'dame', 'grandma', 'grandmother', 'mistress', 'nurse'}
 NEUTRAL_TITLES = {'dr', 'doctor', 'professor', 'prof', 'rev', 'reverend', 'saint', 'st', 'old', 'young',
@@ -64,7 +64,7 @@ caroline harriet fanny lucy eliza beth meg jo amy wendy dora sophie sophia isabe
 
 AGE_WORDS = {
     'child': ['child', 'kid', 'boy', 'girl', 'baby', 'little', 'toddler', 'infant', 'schoolboy',
-              'schoolgirl', 'lad', 'lass', 'tiny', 'youngster', 'son', 'daughter'],
+              'schoolgirl', 'lad', 'lass', 'tiny', 'youngster'],
     'young adult': ['young', 'youth', 'teen', 'teenager', 'youthful', 'maiden', 'student', 'bride',
                     'young man', 'young woman', 'young lady'],
     'elderly': ['old', 'elderly', 'aged', 'grey', 'gray', 'wrinkled', 'grandfather', 'grandmother',
@@ -85,7 +85,7 @@ four five six seven eight nine ten first second third last next every each all b
 most such other another same own only very too also just even never always often sometimes good great little
 old young dear poor said says asked replied as at by for from in into of on to with without about above
 below over under up down out off again further than through during until upon whether because though although
-indeed alas majesty highness lordship ladyship excellency honour honor thank thanks hello goodbye please sorry mother father sister brother aunt uncle cousin king queen
+indeed alas grace majesty highness lordship ladyship excellency honour honor thank thanks hello goodbye please sorry mother father sister brother aunt uncle cousin king queen
 prince princess captain colonel'''.split())
 
 PRONOUNS_MALE = re.compile(r'\b(he|him|his|himself)\b', re.I)
@@ -391,8 +391,11 @@ def guess_age(name, aliases, text):
                     if any(re.search(rf"\b{re.escape(w)}\b", appos.group(1)) for w in words):
                         scores[group] += 2
             # explicit ages: "Tom, aged ten", "she was seventeen", "a man of sixty"
-            m_age = re.search(r'\b(\d{1,2}|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty)\b(?:\s+years?\s+old|\s+years? of age)?', after)
-            if m_age and re.search(r'years|aged|age of|of (?:about )?\w+\b', after[:m_age.end() + 12]):
+            # explicit ages only: "ten years old", "aged ten", "a boy of ten years"
+            num = r'(\d{1,2}|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty)'
+            m_age = (re.match(rf"[^.!?\"“”]{{0,40}}?\b{num}\s+years?\s+(?:old|of age)\b", after)
+                     or re.match(rf"[^.!?\"“”]{{0,40}}?\b(?:aged|age of)\s+{num}\b", after))
+            if m_age:
                 scores[_age_from_number(m_age.group(1))] += 3
     # weak evidence spread over hundreds of mentions should not beat the 'adult' default
     scores['adult'] += 1 + n_mentions * 0.02
@@ -456,7 +459,7 @@ def scan_characters(texts, min_mentions=3, max_characters=40, use_spacy=False):
     return chars[:max_characters]
 
 
-PLACE_PREPS = re.compile(r"\b(?:at|to|from|in|into|near|towards?|through|of|round|reach(?:ed)?|leave|left|visit(?:ed)?)\s+(?:the\s+)?$", re.I)
+PLACE_PREPS = re.compile(r"\b(?:house|at|to|from|in|into|near|towards?|through|of|round|reach(?:ed)?|leave|left|visit(?:ed)?)\s+(?:the\s+)?$", re.I)
 
 
 def _looks_like_place(variants, text):
@@ -629,6 +632,10 @@ def auto_cast(casting: Casting, overwrite=False):
             continue
         sex = c.sex if c.sex in ('male', 'female') else 'unknown'
         age = c.age if c.age in AGE_GROUPS else 'unknown'
+        # Only lift the pitch for children we are fairly sure about; a shaky "child?" guess
+        # on a grown-up sounds much worse than an adult voice on a real child.
+        if age == 'child' and c.guessed and c.age_confidence < 0.6:
+            age = 'adult'
         # pitch-shift mode: relative to narrator. A female narrator voicing men must drop further.
         shift = PITCH_SHIFT[sex][age]
         if casting.mode == 'pitch':

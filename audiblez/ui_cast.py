@@ -48,8 +48,7 @@ def play_preview(text, voice, pitch, speed=1.0, pronunciations=None, done=None):
     def run():
         try:
             import audiblez.core as core
-            from kokoro import KPipeline
-            pipeline = KPipeline(lang_code=voice[0])
+            pipeline = core.make_pipeline(voice[0])
             spoken = pronunciation.apply(text, pronunciations or [], voice[0])
             if pitch:
                 segs = synth_pitched(pipeline, spoken, voice, speed, pitch)
