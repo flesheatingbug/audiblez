@@ -27,6 +27,8 @@ from kokoro import KPipeline
 from ebooklib import epub
 from pick import pick
 
+from audiblez import pronunciation
+
 sample_rate = 24000
 
 
@@ -70,8 +72,11 @@ def set_espeak_library():
 
 
 def main(file_path, voice, pick_manually, speed, output_folder='.',
-         max_chapters=None, max_sentences=None, selected_chapters=None, post_event=None):
+         max_chapters=None, max_sentences=None, selected_chapters=None, post_event=None,
+         pronunciations=None, pronunciations_file=None):
     if post_event: post_event('CORE_STARTED')
+    if pronunciations is None:
+        pronunciations = pronunciation.load_for_book(file_path, pronunciations_file)
     load_spacy()
     if output_folder != '.':
         Path(output_folder).mkdir(parents=True, exist_ok=True)
@@ -139,7 +144,8 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
         start_time = time.time()
         if post_event: post_event('CORE_CHAPTER_STARTED', chapter_index=chapter.chapter_index)
         audio_segments = gen_audio_segments(
-            pipeline, text, voice, speed, stats, post_event=post_event, max_sentences=max_sentences)
+            pipeline, text, voice, speed, stats, post_event=post_event, max_sentences=max_sentences,
+            pronunciations=pronunciations)
         if audio_segments:
             final_audio = np.concatenate(audio_segments)
             soundfile.write(chapter_wav_path, final_audio, sample_rate)
@@ -205,7 +211,8 @@ def split_long_sentence(text, max_length=400):
     return parts
 
 
-def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=None, post_event=None):
+def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=None, post_event=None,
+                       pronunciations=None):
     nlp = spacy.load('xx_ent_wiki_sm')
     nlp.add_pipe('sentencizer')
     audio_segments = []
@@ -227,7 +234,8 @@ def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=N
 
     for i, sent_text in enumerate(sentences):
         if max_sentences and i > max_sentences: break
-        for gs, ps, audio in pipeline(sent_text, voice=voice, speed=speed, split_pattern=r'\n\n\n'):
+        spoken_text = pronunciation.apply(sent_text, pronunciations, lang_code)
+        for gs, ps, audio in pipeline(spoken_text, voice=voice, speed=speed, split_pattern=r'\n\n\n'):
             audio_segments.append(audio)
         if stats:
             stats.processed_chars += len(sent_text)
@@ -239,11 +247,11 @@ def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=N
     return audio_segments
 
 
-def gen_text(text, voice='af_heart', output_file='text.wav', speed=1, play=False):
+def gen_text(text, voice='af_heart', output_file='text.wav', speed=1, play=False, pronunciations=None):
     lang_code = voice[:1]
     pipeline = KPipeline(lang_code=lang_code, repo_id='hexgrad/Kokoro-82M')
     load_spacy()
-    audio_segments = gen_audio_segments(pipeline, text, voice=voice, speed=speed);
+    audio_segments = gen_audio_segments(pipeline, text, voice=voice, speed=speed, pronunciations=pronunciations)
     final_audio = np.concatenate(audio_segments)
     soundfile.write(output_file, final_audio, sample_rate)
     if play:

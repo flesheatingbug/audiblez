@@ -115,6 +115,31 @@ Check out this example: [Audiblez running on a Google Colab Notebook with Cuda ]
 
 We don't currently support Apple Silicon, as there is not yet a Kokoro implementation in MLX. As soon as it will be available, we will support it.
 
+## Custom name pronunciations
+
+Kokoro sometimes mispronounces character and place names. You can tell it how to say them with a
+pronunciation list: a text file with one `Name = sounds like` per line.
+
+```
+# my book.pronunciations.txt
+Hermione = her-MY-oh-nee
+Siobhan  = shi-vawn
+Kokoro   = /kˈOkəɹO/
+```
+
+- A respelling (`her-MY-oh-nee`) works with every voice. Hyphens between syllables help.
+- Phonemes between slashes (`/kˈOkəɹO/`) use Kokoro's own phoneme set and only work with English voices (`a*`, `b*`).
+- Matching is whole-word and ignores case; possessives like `Hermione's` work too. Longer names win, so `Mary Jane` beats `Mary`.
+
+If a file named `<book>.pronunciations.txt` sits next to the epub it is used automatically. Otherwise pass one:
+
+```bash
+audiblez book.epub -v af_sky --pronunciations names.txt
+```
+
+In the GUI, click **🗣️ Edit names** under Audiobook Parameters to edit the list, test how a name sounds with the
+current voice, and import or export lists. It is saved next to the book.
+
 ## Manually pick chapters to convert
 
 Sometimes you want to manually select which chapters/sections in the e-book to read out loud.

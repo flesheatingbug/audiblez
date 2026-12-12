@@ -18,6 +18,7 @@ from tempfile import NamedTemporaryFile
 from pathlib import Path
 
 from audiblez.voices import voices, flags
+from audiblez import pronunciation
 
 EVENTS = {
     'CORE_STARTED': NewEvent(),
@@ -40,6 +41,7 @@ class MainWindow(wx.Frame):
         self.selected_chapter = None
         self.selected_book = None
         self.synthesis_in_progress = False
+        self.pronunciations = []
 
         self.Bind(EVENTS['CORE_STARTED'][1], self.on_core_started)
         self.Bind(EVENTS['CORE_CHAPTER_STARTED'][1], self.on_core_chapter_started)
@@ -320,6 +322,32 @@ class MainWindow(wx.Frame):
         sizer.Add(self.output_folder_text_ctrl, pos=(3, 1), flag=wx.ALL | wx.EXPAND, border=border)
         sizer.Add(output_folder_button, pos=(4, 1), flag=wx.ALL, border=border)
 
+        # Custom name pronunciations
+        pronunciations_label = wx.StaticText(panel, label="Pronunciations:")
+        self.pronunciations_button = wx.Button(panel, label=self.pronunciations_button_label())
+        self.pronunciations_button.Bind(wx.EVT_BUTTON, self.on_edit_pronunciations)
+        sizer.Add(pronunciations_label, pos=(5, 0), flag=wx.ALL, border=border)
+        sizer.Add(self.pronunciations_button, pos=(5, 1), flag=wx.ALL, border=border)
+
+    def pronunciations_button_label(self):
+        return f"🗣️ Edit names ({len(self.pronunciations)})"
+
+    def on_edit_pronunciations(self, event):
+        from audiblez.pronunciation_ui import PronunciationDialog
+        with PronunciationDialog(self, self.pronunciations, self.selected_file_path,
+                                 self.get_selected_voice, self.get_selected_speed) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            self.pronunciations = dialog.get_entries()
+        path = pronunciation.default_path_for(self.selected_file_path)
+        try:
+            pronunciation.save(path, self.pronunciations)
+            print(f'Saved {len(self.pronunciations)} pronunciations to {path}')
+        except OSError as e:
+            wx.MessageBox(f"Could not save {path}:\n{e}", "Pronunciations")
+        self.pronunciations_button.SetLabel(self.pronunciations_button_label())
+        self.params_panel.Layout()
+
     def create_synthesis_panel(self):
         # Think and identify layout issue with the folling code
         panel_box = wx.Panel(self.right_panel, style=wx.SUNKEN_BORDER)
@@ -379,6 +407,11 @@ class MainWindow(wx.Frame):
             self.splitter.DestroyChildren()
 
         self.selected_file_path = file_path
+        try:
+            self.pronunciations = pronunciation.load_for_book(file_path)
+        except Exception as e:
+            print('Could not load pronunciations:', e)
+            self.pronunciations = []
         print(f"Opening file: {file_path}")  # Do something with the filepath (e.g., parse the EPUB)
 
         from ebooklib import epub
@@ -493,7 +526,8 @@ class MainWindow(wx.Frame):
                 pipeline,
                 text,
                 voice=self.get_selected_voice(),
-                speed=self.get_selected_speed())
+                speed=self.get_selected_speed(),
+                pronunciations=self.pronunciations)
             final_audio = np.concatenate(audio_segments)
             tmp_preview_wav_file = NamedTemporaryFile(suffix='.wav', delete=False)
             soundfile.write(tmp_preview_wav_file, final_audio, core.sample_rate)
@@ -530,7 +564,8 @@ class MainWindow(wx.Frame):
         self.core_thread = CoreThread(params=dict(
             file_path=file_path, voice=voice, pick_manually=False, speed=speed,
             output_folder=self.output_folder_text_ctrl.GetValue(),
-            selected_chapters=selected_chapters))
+            selected_chapters=selected_chapters,
+            pronunciations=self.pronunciations))
         self.core_thread.start()
 
     def on_open(self, event):
