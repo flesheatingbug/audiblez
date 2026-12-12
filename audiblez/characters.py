@@ -130,16 +130,20 @@ class Character:
     pitch: float = 0.0               # semitones, applied on top of the voice
     guessed: bool = True             # False once the user has reviewed/edited it
     sample: str = ''                 # one line of dialogue, for previews
+    description: str = ''            # short note, e.g. from an online wiki lookup
+    source: str = ''                 # where sex/age/description came from (wiki URL), if online
 
     @property
     def is_guess_sex(self):
         return self.guessed and self.sex_confidence < 0.99
 
     def display_sex(self):
-        return self.sex + ('?' if self.guessed and self.sex != 'unknown' else '')
+        sure = self.source and self.sex_confidence >= 0.9
+        return self.sex + ('?' if self.guessed and not sure and self.sex != 'unknown' else '')
 
     def display_age(self):
-        return self.age + ('?' if self.guessed and self.age != 'unknown' else '')
+        sure = self.source and self.age_confidence >= 0.9
+        return self.age + ('?' if self.guessed and not sure and self.age != 'unknown' else '')
 
 
 @dataclass

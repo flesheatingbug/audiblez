@@ -635,7 +635,7 @@ class MainWindow(wx.Frame):
         casting = self.casting or self.last_casting
         dlg = CastDialog(self, casting, self.get_selected_voice(), selected_texts,
                          book_path=self.selected_file_path, speed=self.get_selected_speed(),
-                         pronunciations=self.pronunciations)
+                         pronunciations=self.pronunciations, book_info=self.current_book_info())
         result = dlg.ShowModal()
         if result == wx.ID_OK:
             self.casting = dlg.casting
@@ -646,6 +646,13 @@ class MainWindow(wx.Frame):
             self.set_pronunciations(dlg.pronunciations)
         dlg.Destroy()
         self.update_characters_status()
+
+    def current_book_info(self):
+        book = getattr(self, 'selected_book', None)
+        if book is None:
+            return {}
+        from audiblez.online import book_info
+        return book_info(book)
 
     def set_pronunciations(self, entries):
         """Use a new pronunciation list and save it next to the book, so it sticks between runs."""

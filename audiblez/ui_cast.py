@@ -90,7 +90,8 @@ class _SegmentOption:
 
 
 class CastDialog(wx.Dialog):
-    def __init__(self, parent, casting, narrator_voice, get_texts, book_path=None, speed=1.0, pronunciations=None):
+    def __init__(self, parent, casting, narrator_voice, get_texts, book_path=None, speed=1.0, pronunciations=None,
+                 book_info=None):
         width, height = wx.GetDisplaySize()
         super().__init__(parent, title='Characters & Voices', size=(min(1100, width - 40), min(880, height - 60)),
                          style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
@@ -99,6 +100,7 @@ class CastDialog(wx.Dialog):
         self.get_texts = get_texts          # callable -> list of chapter texts to scan
         self.book_path = book_path
         self.speed = speed
+        self.book_info = dict(book_info or {})   # title / author / series, for the online lookup
         # our own copy of the pronunciation list; the caller reads it back after OK
         self.pronunciations = [Pronunciation(p.word, p.sounds_like) for p in (pronunciations or [])]
         self.current = None                 # Character being edited
@@ -126,6 +128,12 @@ class CastDialog(wx.Dialog):
         scan_btn = theme.Button(self, 'Scan book for characters', kind='primary', icon='search')
         scan_btn.Bind(wx.EVT_BUTTON, self.on_scan)
         top.Add(scan_btn, 0, wx.ALIGN_CENTER_VERTICAL)
+        self.lookup_btn = theme.Button(self, 'Look up online')
+        self.lookup_btn.SetToolTip('Optional: look the characters up on a fan wiki and Wikipedia to fix sex and age,\n'
+                                   'merge other names (e.g. a false name with the real one), add descriptions\n'
+                                   'and find characters the scan missed. Results are saved next to the book.')
+        self.lookup_btn.Bind(wx.EVT_BUTTON, self.on_lookup)
+        top.Add(self.lookup_btn, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 8)
         root.Add(top, 0, wx.EXPAND | wx.ALL, pad)
 
         # mode: own voices or one pitch-shifted voice
@@ -190,6 +198,9 @@ class CastDialog(wx.Dialog):
         self.pitch_ctrl = wx.SpinCtrlDouble(ed_parent, min=-12, max=12, inc=0.5, initial=0)
         self.pitch_ctrl.SetToolTip('Semitones. Negative = deeper, positive = higher.')
         self.sample_ctrl = theme.style_input(wx.TextCtrl(ed_parent, style=wx.TE_MULTILINE, size=(-1, 52)))
+        self.about_ctrl = theme.style_input(wx.TextCtrl(
+            ed_parent, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_WORDWRAP, size=(-1, 70)))
+        self.about_ctrl.SetToolTip('From the online lookup, if any')
         say_row = wx.Panel(ed_parent)
         say_row.SetBackgroundColour(theme.BG_ALT)
         say_sizer = wx.BoxSizer(wx.HORIZONTAL)
@@ -207,7 +218,8 @@ class CastDialog(wx.Dialog):
         for label, ctrl in [('Name', self.name_ctrl), ('Say name as', say_row), ('Also called', self.aliases_ctrl),
                             ('Sex', self.sex_ctrl), ('Age', self.age_ctrl), ('Voice', self.voice_ctrl),
                             ('Blend with', self.blend_ctrl), ('% first voice', self.mix_ctrl),
-                            ('Pitch', self.pitch_ctrl), ('Preview line', self.sample_ctrl)]:
+                            ('Pitch', self.pitch_ctrl), ('Preview line', self.sample_ctrl),
+                            ('About', self.about_ctrl)]:
             grid.Add(theme.label(ed_parent, label, 9, theme.TEXT_MUTED), 0, wx.ALIGN_CENTER_VERTICAL)
             grid.Add(ctrl, 1, wx.EXPAND)
         for ctrl, evt in [(self.name_ctrl, wx.EVT_TEXT), (self.aliases_ctrl, wx.EVT_TEXT),
@@ -429,6 +441,70 @@ class CastDialog(wx.Dialog):
         if not new.characters:
             wx.MessageBox('No characters found. You can add them by hand with Add.', 'Scan finished')
 
+    def on_lookup(self, event):
+        from audiblez import online
+        texts = self.get_texts()
+        if not self.casting.characters:
+            wx.MessageBox('Scan the book first, then look the characters up.', 'Nothing to look up')
+            return
+        cached = online.load_cache(self.book_path) if self.book_path else None
+        dlg = LookupDialog(self, self.book_info, cached)
+        if dlg.ShowModal() != wx.ID_OK:
+            dlg.Destroy()
+            return
+        info, wiki, refresh = dlg.values()
+        dlg.Destroy()
+        self.book_info.update(info)
+
+        progress = wx.ProgressDialog('Looking up characters online', 'Starting…', parent=self,
+                                     style=wx.PD_APP_MODAL | wx.PD_CAN_ABORT | wx.PD_ELAPSED_TIME)
+        state = dict(cancel=False)
+
+        def report(text):
+            # called from the worker thread
+            if state['cancel']:
+                raise online.LookupError_('cancelled')
+            wx.CallAfter(pulse, text)
+
+        def pulse(text):
+            if not state.get('done'):
+                keep_going, _ = progress.Pulse(text[:80])
+                if not keep_going:
+                    state['cancel'] = True
+
+        casting = self.casting
+
+        def work():
+            try:
+                out = online.enrich_casting(casting, self.book_path, info, texts, wiki=wiki, refresh=refresh,
+                                            progress=report)
+                wx.CallAfter(finished, out, None)
+            except Exception as e:
+                import traceback
+                traceback.print_exc()
+                wx.CallAfter(finished, None, e)
+
+        def finished(out, error):
+            state['done'] = True
+            progress.Destroy()
+            if error is not None:
+                msg = 'Cancelled.' if state['cancel'] else f'The lookup failed: {error}'
+                wx.MessageBox(msg + '\n\nThe cast is unchanged.', 'Look up online')
+                return
+            summary, result, from_cache = out
+            self.current = None
+            self.set_editor_enabled(False)
+            self.refresh_table()
+            if not result.get('entries') and not result.get('extra'):
+                wx.MessageBox('Nothing found online for this book. You can name a wiki and try again.',
+                              'Look up online')
+                return
+            wx.MessageBox(('Using the saved results. ' if from_cache else '') + online.summary_text(summary, result)
+                          + '\n\nSelect a character to see what the wiki says about them.', 'Look up online')
+
+        # The lookup only edits the casting from its own thread while this modal progress dialog is up.
+        threading.Thread(target=work, daemon=True).start()
+
     def on_mode(self, event):
         self.casting.mode = 'pitch' if self.mode_pitch.GetValue() else 'voices'
         # Pitch means different things in the two modes, so recompute voice + pitch for everyone
@@ -466,6 +542,10 @@ class CastDialog(wx.Dialog):
         self.sample_ctrl.SetValue(c.sample or f'Hello, my name is {self.spoken_name(c.name)}.')
         p = self.find_pron(self.name_pron_word(c))
         self.say_ctrl.SetValue(p.sounds_like if p else '')
+        about = c.description or ''
+        if c.source:
+            about += ('\n' if about else '') + f'Source: {c.source}'
+        self.about_ctrl.SetValue(about)
         self._loading = False
         self.set_editor_enabled(True)
 
@@ -546,3 +626,59 @@ class CastDialog(wx.Dialog):
         self.current = None
         self.set_editor_enabled(False)
         self.refresh_table()
+
+
+class LookupDialog(wx.Dialog):
+    """Ask what to search for before going online."""
+
+    def __init__(self, parent, info, cached):
+        super().__init__(parent, title='Look up characters online')
+        self.SetBackgroundColour(theme.BG)
+        pad = theme.PAD
+        sizer = wx.BoxSizer(wx.VERTICAL)
+        self.SetSizer(sizer)
+        sizer.Add(theme.label(self, 'Look up characters online', 13, weight=wx.FONTWEIGHT_MEDIUM), 0,
+                  wx.LEFT | wx.RIGHT | wx.TOP, pad)
+        sizer.Add(theme.label(self, (
+            'Searches a fan wiki for the book or series (Fandom) and Wikipedia\'s character lists.\n'
+            'Only the book title, series, author and character names are sent.'), 9, theme.TEXT_MUTED),
+            0, wx.ALL, pad)
+        grid = wx.FlexGridSizer(cols=2, vgap=8, hgap=12)
+        grid.AddGrowableCol(1)
+        self.title_ctrl = theme.style_input(wx.TextCtrl(self, value=info.get('title', ''), size=(380, -1)))
+        self.series_ctrl = theme.style_input(wx.TextCtrl(self, value=info.get('series', '')))
+        self.series_ctrl.SetHint('e.g. A Song of Ice and Fire (helps find the wiki)')
+        self.author_ctrl = theme.style_input(wx.TextCtrl(self, value=info.get('author', '')))
+        self.wiki_ctrl = theme.style_input(wx.TextCtrl(self, value=(cached or {}).get('wiki') or ''))
+        self.wiki_ctrl.SetHint('optional, e.g. iceandfire.fandom.com')
+        for label, ctrl in [('Title', self.title_ctrl), ('Series', self.series_ctrl),
+                            ('Author', self.author_ctrl), ('Wiki', self.wiki_ctrl)]:
+            grid.Add(theme.label(self, label, 9, theme.TEXT_MUTED), 0, wx.ALIGN_CENTER_VERTICAL)
+            grid.Add(ctrl, 1, wx.EXPAND)
+        sizer.Add(grid, 0, wx.LEFT | wx.RIGHT | wx.EXPAND, pad)
+        self.refresh_ctrl = wx.CheckBox(self, label='Search again (ignore saved results)')
+        self.refresh_ctrl.SetForegroundColour(theme.TEXT)
+        if cached:
+            self.refresh_ctrl.SetLabel(f"Search again (saved results from {cached.get('fetched', 'earlier')})")
+        else:
+            self.refresh_ctrl.Hide()
+        sizer.Add(self.refresh_ctrl, 0, wx.LEFT | wx.RIGHT | wx.TOP, pad)
+        sizer.Add(theme.Divider(self), 0, wx.EXPAND | wx.TOP, pad)
+        btns = wx.BoxSizer(wx.HORIZONTAL)
+        btns.AddStretchSpacer()
+        cancel = theme.Button(self, 'Cancel', id=wx.ID_CANCEL)
+        cancel.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_CANCEL))
+        ok = theme.Button(self, 'Look up', kind='primary', id=wx.ID_OK, icon='search')
+        ok.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_OK))
+        btns.Add(cancel, 0, wx.RIGHT, 8)
+        btns.Add(ok, 0)
+        sizer.Add(btns, 0, wx.ALL | wx.EXPAND, pad)
+        self.title_ctrl.Bind(wx.EVT_TEXT_ENTER, lambda e: self.EndModal(wx.ID_OK))
+        self.Fit()
+        self.CentreOnParent()
+
+    def values(self):
+        info = dict(title=self.title_ctrl.GetValue().strip(), series=self.series_ctrl.GetValue().strip(),
+                    author=self.author_ctrl.GetValue().strip())
+        wiki = self.wiki_ctrl.GetValue().strip() or None
+        return info, wiki, self.refresh_ctrl.GetValue()
