@@ -297,7 +297,8 @@ class MainWindow(wx.Frame):
                 flag_and_voice_list.append(f'{flags[code]} {v}')
 
         voice_label = wx.StaticText(panel, label="Voice:")
-        default_voice = flag_and_voice_list[0]
+        # British English narrator by default
+        default_voice = next((v for v in flag_and_voice_list if v.endswith(' bf_emma')), flag_and_voice_list[0])
         self.selected_voice = default_voice
         voice_dropdown = wx.ComboBox(panel, choices=flag_and_voice_list, value=default_voice)
         voice_dropdown.Bind(wx.EVT_COMBOBOX, self.on_select_voice)
@@ -351,15 +352,8 @@ class MainWindow(wx.Frame):
                                  self.get_selected_voice, self.get_selected_speed) as dialog:
             if dialog.ShowModal() != wx.ID_OK:
                 return
-            self.pronunciations = dialog.get_entries()
-        path = pronunciation.default_path_for(self.selected_file_path)
-        try:
-            pronunciation.save(path, self.pronunciations)
-            print(f'Saved {len(self.pronunciations)} pronunciations to {path}')
-        except OSError as e:
-            wx.MessageBox(f"Could not save {path}:\n{e}", "Pronunciations")
-        self.pronunciations_button.SetLabel(self.pronunciations_button_label())
-        self.params_panel.Layout()
+            entries = dialog.entries_on_ok
+        self.set_pronunciations(entries)
 
     def create_synthesis_panel(self):
         # Think and identify layout issue with the folling code
@@ -420,8 +414,24 @@ class MainWindow(wx.Frame):
         elif result == wx.ID_NO:
             self.last_casting = dlg.casting  # keep edits in case they turn it back on
             self.casting = None
+        if result in (wx.ID_OK, wx.ID_NO):
+            self.set_pronunciations(dlg.pronunciations)
         dlg.Destroy()
         self.update_characters_status()
+
+    def set_pronunciations(self, entries):
+        """Use a new pronunciation list and save it next to the book, so it sticks between runs."""
+        self.pronunciations = entries
+        if getattr(self, 'selected_file_path', None):
+            path = pronunciation.default_path_for(self.selected_file_path)
+            try:
+                pronunciation.save(path, entries)
+                print(f'Saved {len(entries)} pronunciations to {path}')
+            except OSError as e:
+                wx.MessageBox(f"Could not save {path}:\n{e}", "Pronunciations")
+        if hasattr(self, 'pronunciations_button'):
+            self.pronunciations_button.SetLabel(self.pronunciations_button_label())
+            self.params_panel.Layout()
 
     def update_characters_status(self):
         c = self.casting
@@ -560,24 +570,28 @@ class MainWindow(wx.Frame):
 
         def generate_preview():
             import audiblez.core as core
-            from kokoro import KPipeline
-            pipeline = KPipeline(lang_code=lang_code)
-            core.load_spacy()
-            text = self.selected_chapter.extracted_text[:300]
-            if len(text) == 0: return
-            audio_segments = core.gen_audio_segments(
-                pipeline,
-                text,
-                voice=self.get_selected_voice(),
-                speed=self.get_selected_speed(),
-                pronunciations=self.pronunciations)
-            final_audio = np.concatenate(audio_segments)
-            tmp_preview_wav_file = NamedTemporaryFile(suffix='.wav', delete=False)
-            soundfile.write(tmp_preview_wav_file, final_audio, core.sample_rate)
-            cmd = ['ffplay', '-autoexit', '-nodisp', tmp_preview_wav_file.name]
-            subprocess.run(cmd)
-            button.SetLabel("🔊 Preview")
-            button.Enable()
+            try:
+                text = self.selected_chapter.extracted_text[:300]
+                if len(text) == 0: return
+                pipeline = core.make_pipeline(lang_code)
+                core.load_spacy()
+                audio_segments = core.gen_audio_segments(
+                    pipeline,
+                    text,
+                    voice=self.get_selected_voice(),
+                    speed=self.get_selected_speed(),
+                    pronunciations=self.pronunciations)
+                final_audio = np.concatenate(audio_segments)
+                tmp_preview_wav_file = NamedTemporaryFile(suffix='.wav', delete=False)
+                soundfile.write(tmp_preview_wav_file, final_audio, core.sample_rate)
+                cmd = ['ffplay', '-autoexit', '-nodisp', tmp_preview_wav_file.name]
+                subprocess.run(cmd)
+            except Exception:
+                import traceback
+                traceback.print_exc()
+            finally:
+                wx.CallAfter(button.SetLabel, "🔊 Preview")
+                wx.CallAfter(button.Enable)
 
         if len(self.preview_threads) > 0:
             for thread in self.preview_threads:

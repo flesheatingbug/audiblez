@@ -4,8 +4,9 @@
 "Characters & Voices" dialog for the audiblez GUI.
 
 Scan the selected chapters for characters, review the guessed sex/age, pick a voice
-(or a pitch offset of the narrator voice) for each one. Name pronunciations have their own
-dialog (audiblez/pronunciation_ui.py); previews here use them.
+(or a pitch offset of the narrator voice) for each one, and set how names are said.
+Pronunciations are pronunciation.Pronunciation entries (the same list as the 🗣️ Edit names
+dialog and <book>.pronunciations.txt); the main window saves them when this dialog closes.
 """
 import subprocess
 import threading
@@ -16,9 +17,10 @@ import soundfile
 import wx
 
 from audiblez import pronunciation
+from audiblez.pronunciation import Pronunciation
 from audiblez.voices import voices, flags
 from audiblez.characters import (
-    Casting, Character, AGE_GROUPS, SEX_VALUES, build_casting, auto_cast, describe_voice,
+    Casting, Character, AGE_GROUPS, SEX_VALUES, ALL_TITLES, build_casting, auto_cast, describe_voice,
     synth_pitched, default_cast_path,
 )
 
@@ -48,8 +50,7 @@ def play_preview(text, voice, pitch, speed=1.0, pronunciations=None, done=None):
     def run():
         try:
             import audiblez.core as core
-            from kokoro import KPipeline
-            pipeline = KPipeline(lang_code=voice[0])
+            pipeline = core.make_pipeline(voice[0])
             spoken = pronunciation.apply(text, pronunciations or [], voice[0])
             if pitch:
                 segs = synth_pitched(pipeline, spoken, voice, speed, pitch)
@@ -70,18 +71,20 @@ def play_preview(text, voice, pitch, speed=1.0, pronunciations=None, done=None):
 
 class CastDialog(wx.Dialog):
     def __init__(self, parent, casting, narrator_voice, get_texts, book_path=None, speed=1.0, pronunciations=None):
-        super().__init__(parent, title='Characters & Voices', size=(1000, 560),
+        super().__init__(parent, title='Characters & Voices', size=(1040, 760),
                          style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self.casting = casting or Casting(narrator_voice=narrator_voice)
         self.casting.narrator_voice = narrator_voice
         self.get_texts = get_texts          # callable -> list of chapter texts to scan
         self.book_path = book_path
         self.speed = speed
-        self.pronunciations = pronunciations or []   # list of pronunciation.Pronunciation, for previews
+        # our own copy of the pronunciation list; the caller reads it back after OK
+        self.pronunciations = [Pronunciation(p.word, p.sounds_like) for p in (pronunciations or [])]
         self.current = None                 # Character being edited
         self._loading = False
         self.build()
         self.refresh_table()
+        self.refresh_pron_table()
         self.CentreOnParent()
 
     # ------------------------------------------------------------------ layout
@@ -136,9 +139,22 @@ class CastDialog(wx.Dialog):
         self.pitch_ctrl = wx.SpinCtrlDouble(ed_parent, min=-12, max=12, inc=0.5, initial=0)
         self.pitch_ctrl.SetToolTip('Semitones. Negative = deeper, positive = higher.')
         self.sample_ctrl = wx.TextCtrl(ed_parent, style=wx.TE_MULTILINE, size=(-1, 60))
-        for label, ctrl in [('Name', self.name_ctrl), ('Also called', self.aliases_ctrl), ('Sex', self.sex_ctrl),
-                            ('Age', self.age_ctrl), ('Voice', self.voice_ctrl), ('Pitch', self.pitch_ctrl),
-                            ('Preview line', self.sample_ctrl)]:
+        say_row = wx.Panel(ed_parent)
+        say_sizer = wx.BoxSizer(wx.HORIZONTAL)
+        say_row.SetSizer(say_sizer)
+        self.say_ctrl = wx.TextCtrl(say_row)
+        self.say_ctrl.SetHint('e.g. SER-say  or  /sˈɜːsi/')
+        self.say_ctrl.SetToolTip('How to say this name. Leave empty to let the voice guess.\n'
+                                 'Respelling (CAPITALS = stressed part) or IPA between slashes (English voices).')
+        self.say_ctrl.Bind(wx.EVT_TEXT, self.on_say_edit)
+        self.hear_name_btn = wx.Button(say_row, label='🔊', style=wx.BU_EXACTFIT)
+        self.hear_name_btn.SetToolTip('Hear the name in this character\'s voice')
+        self.hear_name_btn.Bind(wx.EVT_BUTTON, self.on_hear_name)
+        say_sizer.Add(self.say_ctrl, 1, wx.RIGHT, 4)
+        say_sizer.Add(self.hear_name_btn, 0)
+        for label, ctrl in [('Name', self.name_ctrl), ('Say name as', say_row), ('Also called', self.aliases_ctrl),
+                            ('Sex', self.sex_ctrl), ('Age', self.age_ctrl), ('Voice', self.voice_ctrl),
+                            ('Pitch', self.pitch_ctrl), ('Preview line', self.sample_ctrl)]:
             grid.Add(wx.StaticText(ed_parent, label=label + ':'), 0, wx.ALIGN_CENTER_VERTICAL)
             grid.Add(ctrl, 1, wx.EXPAND)
         for ctrl, evt in [(self.name_ctrl, wx.EVT_TEXT), (self.aliases_ctrl, wx.EVT_TEXT),
@@ -161,6 +177,38 @@ class CastDialog(wx.Dialog):
         recast_btn.Bind(wx.EVT_BUTTON, self.on_recast)
         ed_box.Add(recast_btn, 0, wx.ALL, 3)
         self.set_editor_enabled(False)
+
+        # all pronunciations (character names and any other word: places, houses, ...)
+        pr_box = wx.StaticBoxSizer(wx.VERTICAL, self, 'How names and words are said')
+        root.Add(pr_box, 0, wx.ALL | wx.EXPAND, 5)
+        pr_parent = pr_box.GetStaticBox()
+        pr_row = wx.BoxSizer(wx.HORIZONTAL)
+        pr_box.Add(pr_row, 1, wx.EXPAND)
+        self.pron_table = wx.ListCtrl(pr_parent, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SUNKEN,
+                                      size=(-1, 120))
+        self.pron_table.InsertColumn(0, 'Written')
+        self.pron_table.InsertColumn(1, 'Say it as')
+        self.pron_table.SetColumnWidth(0, 180)
+        self.pron_table.SetColumnWidth(1, 240)
+        self.pron_table.Bind(wx.EVT_LIST_ITEM_SELECTED, self.on_pron_selected)
+        pr_row.Add(self.pron_table, 1, wx.ALL | wx.EXPAND, 5)
+        pr_ed = wx.BoxSizer(wx.VERTICAL)
+        pr_row.Add(pr_ed, 1, wx.ALL | wx.EXPAND, 5)
+        self.pron_word = wx.TextCtrl(pr_parent)
+        self.pron_word.SetHint('Written, e.g. Pycelle')
+        self.pron_say = wx.TextCtrl(pr_parent)
+        self.pron_say.SetHint('Say as, e.g. PIE-sell   or IPA /pˈaɪsɛl/')
+        pr_ed.Add(self.pron_word, 0, wx.EXPAND | wx.BOTTOM, 4)
+        pr_ed.Add(self.pron_say, 0, wx.EXPAND | wx.BOTTOM, 4)
+        pr_btns = wx.BoxSizer(wx.HORIZONTAL)
+        for label, handler in [('✔ Set', self.on_pron_set), ('🔊 Hear', self.on_pron_hear),
+                               ('🗑 Remove', self.on_pron_remove)]:
+            b = wx.Button(pr_parent, label=label)
+            b.Bind(wx.EVT_BUTTON, handler)
+            pr_btns.Add(b, 0, wx.RIGHT, 4)
+        pr_ed.Add(pr_btns)
+        pr_ed.Add(wx.StaticText(pr_parent, label='Saved next to the book when you press "Use this cast".\n'
+                                                 'IPA between slashes only works with 🇬🇧/🇺🇸 voices.'), 0, wx.TOP, 4)
 
         # bottom buttons
         bottom = wx.BoxSizer(wx.HORIZONTAL)
@@ -198,9 +246,93 @@ class CastDialog(wx.Dialog):
                                    describe_voice(self.casting, c)]):
             self.table.SetItem(i, col, val)
 
+    def refresh_pron_table(self, select_word=None):
+        self.pron_table.DeleteAllItems()
+        for i, p in enumerate(self.pronunciations):
+            self.pron_table.Append([p.word, p.sounds_like])
+            if select_word and p.word.lower() == select_word.lower():
+                self.pron_table.Select(i)
+                self.pron_table.EnsureVisible(i)
+
+    # ------------------------------------------------------------------ pronunciations
+    def find_pron(self, word):
+        for p in self.pronunciations:
+            if p.word.lower() == word.lower():
+                return p
+        return None
+
+    def set_pron(self, word, say):
+        word, say = word.strip(), say.strip()
+        if not word:
+            return
+        p = self.find_pron(word)
+        if not say:
+            if p:
+                self.pronunciations.remove(p)
+        elif p:
+            p.sounds_like = say
+        else:
+            self.pronunciations.append(Pronunciation(word, say))
+        self.refresh_pron_table(word)
+
+    @staticmethod
+    def spoken_name(name):
+        """The part of a character's name worth a pronunciation: 'Ser Hyle Hunt' -> 'Hyle Hunt'."""
+        words = name.split()
+        while len(words) > 1 and words[0].strip('.').lower() in ALL_TITLES:
+            words = words[1:]
+        return ' '.join(words)
+
+    def name_pron_word(self, c):
+        """The pronunciation entry that covers this character: full name, or any single word of it."""
+        full = self.spoken_name(c.name)
+        if self.find_pron(full):
+            return full
+        for w in full.split():
+            if self.find_pron(w):
+                return w
+        return full
+
+    def on_say_edit(self, event):
+        if self._loading or self.current is None:
+            return
+        self.set_pron(self.name_pron_word(self.current), self.say_ctrl.GetValue())
+
+    def on_hear_name(self, event):
+        c = self.current
+        if not c:
+            return
+        voice, pitch = self.casting.voice_for(c)
+        name = self.spoken_name(c.name)
+        play_preview(f'{name}. My name is {name}.', voice, pitch, self.speed, self.pronunciations)
+
+    def on_pron_selected(self, event):
+        i = event.GetIndex()
+        self.pron_word.SetValue(self.pron_table.GetItemText(i, 0))
+        self.pron_say.SetValue(self.pron_table.GetItemText(i, 1))
+
+    def on_pron_set(self, event):
+        self.set_pron(self.pron_word.GetValue(), self.pron_say.GetValue())
+        if self.current:
+            self.load_editor(self.current)
+
+    def on_pron_remove(self, event):
+        self.set_pron(self.pron_word.GetValue(), '')
+        if self.current:
+            self.load_editor(self.current)
+
+    def on_pron_hear(self, event):
+        word, say = self.pron_word.GetValue().strip(), self.pron_say.GetValue().strip()
+        if not word:
+            return
+        prons = [p for p in self.pronunciations if p.word.lower() != word.lower()]
+        if say:
+            prons.append(Pronunciation(word, say))
+        play_preview(f'{word}. This is {word}.', self.casting.narrator_voice, 0, self.speed, prons)
+
     def set_editor_enabled(self, on):
         for ctrl in (self.name_ctrl, self.aliases_ctrl, self.sex_ctrl, self.age_ctrl, self.voice_ctrl,
-                     self.pitch_ctrl, self.sample_ctrl, self.preview_btn):
+                     self.pitch_ctrl, self.sample_ctrl, self.preview_btn, self.say_ctrl, self.hear_name_btn):
             ctrl.Enable(on)
         self.voice_ctrl.Enable(on and self.casting.mode == 'voices')
 
@@ -214,9 +346,15 @@ class CastDialog(wx.Dialog):
                 'Scanning replaces the current character list. Continue?',
                 'Scan again?', wx.YES_NO) != wx.YES:
             return
-        with wx.BusyInfo('Scanning the book for characters…'):
-            mode = 'pitch' if self.mode_pitch.GetValue() else 'voices'
-            new = build_casting(texts, narrator_voice=self.casting.narrator_voice, mode=mode)
+        mode = 'pitch' if self.mode_pitch.GetValue() else 'voices'
+        try:
+            with wx.BusyInfo('Scanning the book for characters…'):
+                new = build_casting(texts, narrator_voice=self.casting.narrator_voice, mode=mode)
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            wx.MessageBox(f'Scanning failed: {e}\n\nThe full error is in the terminal.', 'Scan failed')
+            return
         self.casting = new
         self.current = None
         self.set_editor_enabled(False)
@@ -251,7 +389,9 @@ class CastDialog(wx.Dialog):
         self.age_ctrl.SetStringSelection(c.age if c.age in AGE_GROUPS else 'unknown')
         self.voice_ctrl.SetValue(choice_from_voice(c.voice))
         self.pitch_ctrl.SetValue(c.pitch)
-        self.sample_ctrl.SetValue(c.sample or f'Hello, my name is {c.name}.')
+        self.sample_ctrl.SetValue(c.sample or f'Hello, my name is {self.spoken_name(c.name)}.')
+        p = self.find_pron(self.name_pron_word(c))
+        self.say_ctrl.SetValue(p.sounds_like if p else '')
         self._loading = False
         self.set_editor_enabled(True)
 
