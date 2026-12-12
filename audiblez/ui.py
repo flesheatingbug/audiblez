@@ -54,6 +54,8 @@ class MainWindow(wx.Frame):
         self.create_layout()
         self.Centre()
         self.Show(True)
+        from audiblez import updater
+        wx.CallLater(3000, updater.check_in_background, self)
         if Path('../epub/lewis.epub').exists(): self.open_epub('../epub/lewis.epub')
 
     def create_menu(self):
@@ -68,6 +70,8 @@ class MainWindow(wx.Frame):
         self.Bind(wx.EVT_MENU, self.on_exit, exit_item)
 
         menubar.Append(file_menu, "&File")
+        from audiblez import updater
+        updater.add_help_menu(self, menubar)
         self.SetMenuBar(menubar)
 
     def on_core_started(self, event):
