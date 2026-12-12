@@ -14,6 +14,7 @@ chmod +x Audiblez-*-x86_64.AppImage
 - Running AppImages needs FUSE 2 (`fuse2` on Arch). Without it, set `APPIMAGE_EXTRACT_AND_RUN=1`.
 - The build is CPU-only, so `--cuda` has no effect. A CUDA PyTorch would push the file past
   GitHub's 2 GB release limit; for GPU use, install from source with pip.
+- Synthesis uses half your CPU cores by default. Set `AUDIBLEZ_THREADS=N` to use more or fewer.
 - `qwen-tts`, listed upstream but not imported anywhere, is left out.
 
 ## Building

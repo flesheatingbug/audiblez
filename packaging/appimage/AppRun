@@ -12,6 +12,12 @@ export SSL_CERT_FILE="${SSL_CERT_FILE:-$PREFIX/ssl/cacert.pem}"
 # espeak-ng bundled through the espeakng-loader package
 export ESPEAK_LIBRARY="${ESPEAK_LIBRARY:-$(ls "$PREFIX"/lib/python3.12/site-packages/espeakng_loader/libespeak-ng.so | head -n1)}"
 
+# Run speech synthesis on half the CPU cores by default, so a preview or a long book doesn't
+# hold every core at full load. Set AUDIBLEZ_THREADS (or OMP_NUM_THREADS) to change it.
+CORES="$(nproc 2>/dev/null || echo 2)"
+THREADS="${AUDIBLEZ_THREADS:-${OMP_NUM_THREADS:-$(( CORES > 1 ? CORES / 2 : 1 ))}}"
+export OMP_NUM_THREADS="$THREADS" OPENBLAS_NUM_THREADS="$THREADS"
+
 # GTK runtime from the bundle; the image is mounted at a different path each run,
 # so caches that store absolute paths are rebuilt in the user's cache folder.
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/audiblez-appimage"
