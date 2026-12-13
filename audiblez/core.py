@@ -245,7 +245,7 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
 
     if has_ffmpeg and chapter_wav_files:
         create_index_file(title, creator, chapter_wav_files, output_folder)
-        create_m4b(chapter_wav_files, filename, cover_image, output_folder)
+        create_m4b(chapter_wav_files, filename, cover_image, output_folder, post_event=post_event)
     if post_event: post_event('CORE_FINISHED')
     return 'finished'
 
@@ -387,6 +387,56 @@ class ChunkStore:
             shutil.rmtree(self.folder, ignore_errors=True)
 
 
+# --------------------------------------------------------------------------------------
+# ALL-CAPS words: TTS engines spell them out letter by letter ("T-H-E  E-N-D")
+# --------------------------------------------------------------------------------------
+
+# Kept as capitals, i.e. still spelled out.
+ACRONYMS = {
+    'AI', 'BBC', 'CEO', 'CIA', 'CD', 'DNA', 'DVD', 'EU', 'FBI', 'GPS', 'HIV', 'ID', 'IQ', 'IT', 'KGB', 'MI5', 'MI6',
+    'NASA', 'NATO', 'NHS', 'NYC', 'OK', 'PC', 'PhD', 'PS', 'RAF', 'RSVP', 'SOS', 'TV', 'UFO', 'UK', 'UN', 'US', 'USA',
+    'USSR', 'VIP', 'WWI', 'WWII', 'AM', 'PM', 'BC', 'AD', 'MD', 'DC', 'LA', 'UCLA', 'MIT', 'IBM', 'CPU', 'URL', 'HQ',
+}
+# Short words that are words, not acronyms, when written in capitals.
+SHORT_WORDS = {
+    'A', 'AN', 'AND', 'ARE', 'AS', 'AT', 'BE', 'BUT', 'BY', 'DO', 'FOR', 'GO', 'HE', 'HER', 'HIM', 'HIS', 'HOW',
+    'IF', 'IN', 'IS', 'ITS', 'ME', 'MY', 'NO', 'NOT', 'NOW', 'OF', 'OH', 'ON', 'ONE', 'OR', 'OUT', 'SHE', 'SO',
+    'THE', 'TO', 'TWO', 'UP', 'WAS', 'WE', 'WHO', 'WHY', 'YES', 'YOU', 'ALL', 'GOD', 'MAN', 'OLD', 'NEW', 'BIG',
+    'RED', 'SIX', 'TEN', 'END', 'DAY', 'WAR', 'SEA', 'SKY', 'KING', 'LORD', 'LADY', 'BOOK', 'PART',
+}
+_ROMAN = re.compile(r'^(?=[MDCLXVI])M{0,3}(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$')
+_CAPS_WORD = re.compile(r"\b[A-Z][A-Z'’]*[A-Z]\b|\b[A-Z]\b")
+
+
+_AMBIGUOUS = {'AM', 'PM', 'IT', 'US', 'AD', 'LA', 'MD', 'DC', 'ID', 'PS', 'PC', 'UN'}
+
+
+def _soften(word, in_caps_run):
+    if in_caps_run and word in _AMBIGUOUS:
+        return word[0] + word[1:].lower()
+    if word in ACRONYMS or _ROMAN.match(word) or word == 'I':
+        return word
+    if word in SHORT_WORDS or (len(word) >= 4 and re.search('[AEIOUY]', word)) or (in_caps_run and len(word) >= 2):
+        return word[0] + word[1:].lower()
+    return word
+
+
+def soften_caps(text):
+    """
+    Turn ALL-CAPS words into normal words so they are read, not spelled: "THE LONG NIGHT" ->
+    "The Long Night", "he was FURIOUS" -> "he was Furious". Known acronyms (FBI, NASA),
+    Roman numerals and short unknown capitals (e.g. "JFK") are left alone.
+    """
+    if not re.search(r'[A-Z]{2}', text):
+        return text
+    letters = [c for c in text if c.isalpha()]
+    upper = sum(c.isupper() for c in letters)
+    caps_line = len(letters) >= 4 and upper / len(letters) > 0.6
+    if caps_line and len(_CAPS_WORD.findall(text)) == 1:
+        caps_line = False   # one capitalised word on its own, e.g. a heading "FBI"
+    return _CAPS_WORD.sub(lambda m: _soften(m.group(0), caps_line), text)
+
+
 def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=None, post_event=None,
                        pronunciations=None, store=None):
     nlp = _load_sentencizer()
@@ -397,7 +447,7 @@ def gen_audio_segments(pipeline, text, voice, speed, stats=None, max_sentences=N
 
     for i, sent_text in enumerate(sentences):
         if max_sentences and i > max_sentences: break
-        spoken_text = pronunciation.apply(sent_text, pronunciations, lang_code)
+        spoken_text = pronunciation.apply(soften_caps(sent_text), pronunciations, lang_code)
         audio_segments.extend(store.chunk(i, lambda: [
             audio for _, _, audio in pipeline(spoken_text, voice=voice, speed=speed, split_pattern=r'\n\n\n')]))
         _update_stats(stats, len(sent_text), post_event)
@@ -418,6 +468,33 @@ def split_english(text):
     if text[start:].strip():
         out.append(text[start:].strip())
     return out
+
+
+def smooth_edges(parts, lead=0.05, tail=0.2, fade=0.01, threshold=0.004):
+    """
+    Join one sentence's audio and tidy its edges, so that switching between voices doesn't
+    click or stutter: trim silence down to `lead`/`tail` seconds (voices differ in how much
+    they leave) and fade the first and last `fade` seconds (resampled, pitch-shifted audio
+    can start or end mid-wave).
+    """
+    parts = [np.asarray(p.cpu() if hasattr(p, 'cpu') else p, dtype=np.float32).reshape(-1)
+             for p in parts if p is not None]
+    if not parts:
+        return []
+    audio = np.concatenate(parts)
+    if not len(audio):
+        return []
+    loud = np.flatnonzero(np.abs(audio) > threshold)
+    if len(loud):
+        start = max(0, loud[0] - int(lead * sample_rate))
+        end = min(len(audio), loud[-1] + 1 + int(tail * sample_rate))
+        audio = audio[start:end].copy()
+    n = min(int(fade * sample_rate), len(audio) // 2)
+    if n:
+        ramp = np.linspace(0.0, 1.0, n, dtype=np.float32)
+        audio[:n] *= ramp
+        audio[-n:] *= ramp[::-1]
+    return [audio]
 
 
 def gen_audio_segments_cast(pipeline, text, casting, speed, stats=None, max_sentences=None, post_event=None,
@@ -449,12 +526,15 @@ def gen_audio_segments_cast(pipeline, text, casting, speed, stats=None, max_sent
         chunks = split_english(seg.text) if lang_code in 'ab' else split_sentences(nlp, seg.text, lang_code)
         for sent_text in chunks:
             if max_sentences and n_sent >= max_sentences: return audio_segments
-            spoken = pronunciation.apply(sent_text, pronunciations, lang_code)
+            spoken = pronunciation.apply(soften_caps(sent_text), pronunciations, lang_code)
 
             def synth(pipe=pipe, spoken=spoken, voice=voice, pitch=pitch):
+                if not re.search(r'\w', spoken):
+                    return []   # a stray dash or quote between voices: Kokoro makes a blip of it
                 if pitch:
-                    return synth_pitched(pipe, spoken, voice, speed, pitch)
-                return [a for _, _, a in pipe(spoken, voice=voice, speed=speed, split_pattern=r'\n\n\n')]
+                    return smooth_edges(synth_pitched(pipe, spoken, voice, speed, pitch))
+                return smooth_edges([a for _, _, a in pipe(spoken, voice=voice, speed=speed,
+                                                           split_pattern=r'\n\n\n')])
             audio_segments.extend(store.chunk(n_sent, synth))
             n_sent += 1
             _update_stats(stats, len(sent_text), post_event)
@@ -558,7 +638,7 @@ def aac_encoder():
     return 'libfdk_aac' if 'libfdk_aac' in out else 'aac'
 
 
-def concat_wavs_with_ffmpeg(chapter_files, output_folder, filename):
+def wav_list_file(chapter_files, output_folder, filename):
     wav_list_txt = Path(output_folder) / filename.replace('.epub', '_wav_list.txt')
     with open(wav_list_txt, 'w', encoding='utf-8') as f:
         for wav_file in chapter_files:
@@ -566,66 +646,82 @@ def concat_wavs_with_ffmpeg(chapter_files, output_folder, filename):
             # with single quotes escaped the way the concat demuxer expects.
             path = str(Path(wav_file).resolve()).replace("'", "'\\''")
             f.write(f"file '{path}'\n")
-    concat_file_path = Path(output_folder) / filename.replace('.epub', '.tmp.mp4')
-    proc = subprocess.run([
-        'ffmpeg', '-y', '-f', 'concat', '-safe', '0', '-i', wav_list_txt,
-        # '-c', 'copy',
-        '-c:a',  aac_encoder(),
-        '-b:a',  '192k',
-        concat_file_path])
-    Path(wav_list_txt).unlink(missing_ok=True)
-    if proc.returncode != 0 or not Path(concat_file_path).exists():
-        print('\033[91mJoining the chapter files failed (see the ffmpeg output above). '
-              'The chapter .wav files are kept.\033[0m')
-        return None
-    return concat_file_path
+    return wav_list_txt
 
 
-def create_m4b(chapter_files, filename, cover_image, output_folder):
-    concat_file_path = concat_wavs_with_ffmpeg(chapter_files, output_folder, filename)
-    if concat_file_path is None:
-        return False
+def run_ffmpeg_with_progress(args, total_seconds, on_progress=None):
+    """
+    Run ffmpeg, calling on_progress(percent, seconds_left) as it encodes (from -progress output).
+    Returns the exit code.
+    """
+    import time
+    cmd = [args[0], '-nostats', '-progress', 'pipe:1', *args[1:]]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True, errors='replace')
+    started, last = time.monotonic(), -1
+    for line in proc.stdout:
+        key, _, value = line.strip().partition('=')
+        if key != 'out_time_us' or not value.isdigit() or not total_seconds:
+            continue
+        done = int(value) / 1e6
+        percent = max(0, min(100, int(done * 100 / total_seconds)))
+        if percent == last:
+            continue
+        last = percent
+        elapsed = time.monotonic() - started
+        left = elapsed * (total_seconds - done) / done if done > 0 else None
+        if on_progress:
+            on_progress(percent, left)
+    return proc.wait()
+
+
+def create_m4b(chapter_files, filename, cover_image, output_folder, post_event=None):
+    """Join the chapter wavs, encode to AAC and add chapters + cover in one ffmpeg pass."""
     final_filename = Path(output_folder) / filename.replace('.epub', '.m4b')
     chapters_txt_path = Path(output_folder) / "chapters.txt"
+    wav_list_txt = wav_list_file(chapter_files, output_folder, filename)
     print('Creating M4B file...')
 
+    cover_image_args = []
     if cover_image:
         cover_file_path = Path(output_folder) / 'cover'
         with open(cover_file_path, 'wb') as f:
             f.write(cover_image)
-        cover_image_args = [
-            '-i', f'{cover_file_path}',
-            '-map', '2:v',  # Map cover image
-            '-disposition:v', 'attached_pic',  # Ensure cover is embedded
-            '-c:v', 'copy',  # Keep cover unchanged
-        ]
-    else:
-        cover_image_args = []
+        cover_image_args = ['-i', f'{cover_file_path}']
 
-    proc = subprocess.run([
-        'ffmpeg',
-        '-y',  # Overwrite output
-        
-        '-i', f'{concat_file_path}',  # Input audio
-        '-i', f'{chapters_txt_path}',  # Input chapters
-        *cover_image_args,  # Cover image (if provided)
+    total = 0.0
+    for c in chapter_files:
+        try:
+            total += soundfile.info(str(c)).duration
+        except Exception:
+            pass
 
-        '-map', '0:a',  # Map audio
-        '-c:a', 'aac',  # Convert to AAC
-        '-b:a', '64k',  # Reduce bitrate for smaller size
+    def on_progress(percent, seconds_left):
+        eta = strfdelta(seconds_left) if seconds_left is not None else '…'
+        print(f'M4B: {percent}%, about {eta} left')
+        if post_event:
+            from types import SimpleNamespace
+            post_event('CORE_PROGRESS', stats=SimpleNamespace(progress=percent, eta=eta, stage='Creating M4B'))
 
-        '-map_metadata', '1', # Map metadata
-
-        '-f', 'mp4',  # Output as M4B
-        f'{final_filename}'  # Output file
-    ])
-
-    Path(concat_file_path).unlink(missing_ok=True)
-    if proc.returncode == 0:
+    tmp_file = final_filename.with_name(final_filename.stem + '.tmp.m4b')
+    code = run_ffmpeg_with_progress([
+        'ffmpeg', '-y', '-hide_banner', '-loglevel', 'error',
+        '-f', 'concat', '-safe', '0', '-i', f'{wav_list_txt}',  # chapter audio
+        '-i', f'{chapters_txt_path}',  # chapter marks
+        *cover_image_args,
+        '-map', '0:a', '-c:a', aac_encoder(), '-b:a', '64k',
+        *(['-map', '2:v', '-disposition:v', 'attached_pic', '-c:v', 'copy'] if cover_image_args else []),
+        '-map_metadata', '1',
+        '-f', 'mp4', f'{tmp_file}',
+    ], total, on_progress)
+    Path(wav_list_txt).unlink(missing_ok=True)
+    if code == 0 and tmp_file.exists():
+        tmp_file.replace(final_filename)
+        on_progress(100, 0)
         print(f'{final_filename} created. Enjoy your audiobook.')
         print('Feel free to delete the intermediary .wav chapter files, the .m4b is all you need.')
         return True
-    print('\033[91mCreating the .m4b failed (see the ffmpeg output above).\033[0m')
+    tmp_file.unlink(missing_ok=True)
+    print('\033[91mCreating the .m4b failed (see the ffmpeg output above). The chapter .wav files are kept.\033[0m')
     return False
 
 

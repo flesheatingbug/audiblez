@@ -113,7 +113,8 @@ class MainWindow(wx.Frame):
     def on_core_progress(self, event):
         # print('CORE_PROGRESS', event.progress)
         self.progress_bar.SetValue(event.stats.progress)
-        self.progress_bar_label.SetLabel(f"Synthesis Progress: {event.stats.progress}%")
+        stage = getattr(event.stats, 'stage', 'Synthesis')   # 'Creating M4B' after synthesis
+        self.progress_bar_label.SetLabel(f"{stage} Progress: {event.stats.progress}%")
         self.eta_label.SetLabel(f"Estimated Time Remaining: {event.stats.eta}")
         self.synth_panel.Layout()
         if event.stats.progress >= self.last_saved_progress + 1:   # keep the session's % fresh

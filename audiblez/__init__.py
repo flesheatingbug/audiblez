@@ -1,5 +1,5 @@
 import os, sys
 
-__version__ = "0.4.9-voices.6"  # this fork's release; bump with each GitHub release tag
+__version__ = "0.4.9-voices.8"  # this fork's release; bump with each GitHub release tag
 
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
