@@ -5,9 +5,10 @@
 
 Scan the selected chapters for characters, review the guessed sex/age, pick a voice
 (or a pitch offset of the narrator voice) for each one, and set how names are said.
-Pronunciations are pronunciation.Pronunciation entries (the same list as the 🗣️ Edit names
+Pronunciations are pronunciation.Pronunciation entries (the same list as the Pronunciations
 dialog and <book>.pronunciations.txt); the main window saves them when this dialog closes.
 """
+import re
 import subprocess
 import threading
 from tempfile import NamedTemporaryFile
@@ -15,9 +16,11 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 import soundfile
 import wx
+from wx.lib.scrolledpanel import ScrolledPanel
 
 from audiblez import pronunciation
 from audiblez.pronunciation import Pronunciation
+from audiblez import theme
 from audiblez.voices import voice_label, voice_from_label, voice_labels
 from audiblez.characters import (
     Casting, Character, AGE_GROUPS, SEX_VALUES, ALL_TITLES, build_casting, auto_cast, describe_voice,
@@ -40,6 +43,11 @@ def choice_from_voice(voice):
     if not voice:
         return NARRATOR_CHOICE
     return voice_label(voice)
+
+
+def voice_names(text):
+    """'bf_alice + bm_george' -> 'Alice · UK female + George · UK male' for the table."""
+    return re.sub(r'\b[a-z][fm]_[a-z0-9]+\b', lambda m: voice_label(m.group(0)), text or '')
 
 
 def play_preview(text, voice, pitch, speed=1.0, pronunciations=None, done=None):
@@ -67,10 +75,25 @@ def play_preview(text, voice, pitch, speed=1.0, pronunciations=None, done=None):
     threading.Thread(target=run, daemon=True).start()
 
 
+class _SegmentOption:
+    """Lets the handlers keep asking mode_voices/mode_pitch .GetValue() like radio buttons."""
+
+    def __init__(self, segmented, index):
+        self.segmented, self.index = segmented, index
+
+    def GetValue(self):
+        return self.segmented.GetSelection() == self.index
+
+    def SetValue(self, on):
+        if on:
+            self.segmented.SetSelection(self.index)
+
+
 class CastDialog(wx.Dialog):
     def __init__(self, parent, casting, narrator_voice, get_texts, book_path=None, speed=1.0, pronunciations=None,
                  book_info=None):
-        super().__init__(parent, title='Characters & Voices', size=(1060, 840),
+        width, height = wx.GetDisplaySize()
+        super().__init__(parent, title='Characters & Voices', size=(min(1100, width - 40), min(880, height - 60)),
                          style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         self.casting = casting or Casting(narrator_voice=narrator_voice)
         self.casting.narrator_voice = narrator_voice
@@ -89,55 +112,78 @@ class CastDialog(wx.Dialog):
 
     # ------------------------------------------------------------------ layout
     def build(self):
+        self.SetBackgroundColour(theme.BG)
         root = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(root)
+        pad = theme.PAD
 
+        # title row: name of the page, narrator, scan button
         top = wx.BoxSizer(wx.HORIZONTAL)
-        scan_btn = wx.Button(self, label='🔍 Scan book for characters')
+        titles = wx.BoxSizer(wx.VERTICAL)
+        titles.Add(theme.label(self, 'Characters & Voices', 13, weight=wx.FONTWEIGHT_MEDIUM))
+        titles.Add(theme.label(self, f'Narrator: {voice_label(self.casting.narrator_voice)}', 9,
+                               theme.TEXT_MUTED), 0, wx.TOP, 2)
+        top.Add(titles, 0, wx.ALIGN_CENTER_VERTICAL)
+        top.AddStretchSpacer()
+        scan_btn = theme.Button(self, 'Scan book for characters', kind='primary', icon='search')
         scan_btn.Bind(wx.EVT_BUTTON, self.on_scan)
-        top.Add(scan_btn, 0, wx.ALL, 5)
-        self.lookup_btn = wx.Button(self, label='🌐 Look up online')
+        top.Add(scan_btn, 0, wx.ALIGN_CENTER_VERTICAL)
+        self.lookup_btn = theme.Button(self, 'Look up online')
         self.lookup_btn.SetToolTip('Optional: look the characters up on a fan wiki and Wikipedia to fix sex and age,\n'
                                    'merge other names (e.g. a false name with the real one), add descriptions\n'
                                    'and find characters the scan missed. Results are saved next to the book.')
         self.lookup_btn.Bind(wx.EVT_BUTTON, self.on_lookup)
-        top.Add(self.lookup_btn, 0, wx.ALL, 5)
-        self.mode_voices = wx.RadioButton(self, label='Different voice per character', style=wx.RB_GROUP)
-        self.mode_pitch = wx.RadioButton(self, label='One voice (narrator), pitch-shifted per character')
-        (self.mode_pitch if self.casting.mode == 'pitch' else self.mode_voices).SetValue(True)
-        self.mode_voices.Bind(wx.EVT_RADIOBUTTON, self.on_mode)
-        self.mode_pitch.Bind(wx.EVT_RADIOBUTTON, self.on_mode)
-        top.Add(self.mode_voices, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
-        top.Add(self.mode_pitch, 0, wx.ALL | wx.ALIGN_CENTER_VERTICAL, 5)
-        root.Add(top, 0, wx.EXPAND)
+        top.Add(self.lookup_btn, 0, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, 8)
+        root.Add(top, 0, wx.EXPAND | wx.ALL, pad)
 
-        hint = wx.StaticText(self, label=(
-            f'Narrator: {self.casting.narrator_voice}.  Sex and age ending in "?" are guesses from the text; '
-            'select a row to correct them. Editing a character marks it as reviewed.'))
-        root.Add(hint, 0, wx.ALL, 5)
+        # mode: own voices or one pitch-shifted voice
+        mode_row = wx.BoxSizer(wx.HORIZONTAL)
+        self.mode_toggle = theme.Segmented(self, ['Own voice per character', 'One voice, pitch-shifted'],
+                                           1 if self.casting.mode == 'pitch' else 0)
+        self.mode_toggle.SetMinSize((420, 34))
+        self.mode_toggle.Bind(wx.EVT_CHOICE, self.on_mode)
+        self.mode_voices = _SegmentOption(self.mode_toggle, 0)
+        self.mode_pitch = _SegmentOption(self.mode_toggle, 1)
+        mode_row.Add(self.mode_toggle, 0, wx.ALIGN_CENTER_VERTICAL)
+        hint = theme.label(self, 'Sex and age ending in "?" are guesses from the text. Select a row to correct '
+                                 'them; editing a character marks it as reviewed.', 9, theme.TEXT_MUTED)
+        hint.Wrap(480)
+        mode_row.Add(hint, 1, wx.LEFT | wx.ALIGN_CENTER_VERTICAL, pad)
+        root.Add(mode_row, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, pad)
+        root.Add(theme.Divider(self), 0, wx.EXPAND)
 
         mid = wx.BoxSizer(wx.HORIZONTAL)
         root.Add(mid, 1, wx.EXPAND)
 
         # characters table
-        self.table = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SUNKEN)
+        left = wx.BoxSizer(wx.VERTICAL)
+        left.Add(theme.section_label(self, 'Characters')[0], 0, wx.BOTTOM, 10)
+        self.table = wx.ListCtrl(self, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_NONE)
+        theme.style_input(self.table)
+        self.table.SetFont(theme.font(10))
         for i, (name, w) in enumerate([('Character', 170), ('Mentions', 75), ('Lines', 55),
                                        ('Sex', 80), ('Age', 100), ('Voice', 230)]):
             self.table.InsertColumn(i, name)
             self.table.SetColumnWidth(i, w)
         self.table.Bind(wx.EVT_LIST_ITEM_SELECTED, self.on_row_selected)
-        mid.Add(self.table, 3, wx.ALL | wx.EXPAND, 5)
+        left.Add(self.table, 1, wx.EXPAND)
+        mid.Add(left, 3, wx.EXPAND | wx.ALL, pad)
+        mid.Add(theme.Divider(self, vertical=True), 0, wx.EXPAND)
 
         # editor for the selected character
-        ed_box = wx.StaticBoxSizer(wx.VERTICAL, self, 'Selected character')
-        mid.Add(ed_box, 2, wx.ALL | wx.EXPAND, 5)
-        ed_parent = ed_box.GetStaticBox()
-        grid = wx.FlexGridSizer(cols=2, vgap=6, hgap=6)
+        ed_parent = ScrolledPanel(self, style=wx.BORDER_NONE)
+        ed_parent.SetBackgroundColour(theme.BG_ALT)
+        ed_parent._keep_bg = True
+        ed_box = wx.BoxSizer(wx.VERTICAL)
+        ed_parent.SetSizer(ed_box)
+        mid.Add(ed_parent, 2, wx.EXPAND)
+        ed_box.Add(theme.section_label(ed_parent, 'Selected character')[0], 0, wx.ALL, pad)
+        grid = wx.FlexGridSizer(cols=2, vgap=8, hgap=12)
         grid.AddGrowableCol(1)
-        ed_box.Add(grid, 0, wx.ALL | wx.EXPAND, 5)
+        ed_box.Add(grid, 0, wx.LEFT | wx.RIGHT | wx.EXPAND, pad)
 
-        self.name_ctrl = wx.TextCtrl(ed_parent)
-        self.aliases_ctrl = wx.TextCtrl(ed_parent)
+        self.name_ctrl = theme.style_input(wx.TextCtrl(ed_parent))
+        self.aliases_ctrl = theme.style_input(wx.TextCtrl(ed_parent))
         self.aliases_ctrl.SetToolTip('Other names used in the text, comma separated (e.g. "Mr. Darcy, Fitzwilliam")')
         self.sex_ctrl = wx.Choice(ed_parent, choices=SEX_VALUES)
         self.age_ctrl = wx.Choice(ed_parent, choices=AGE_GROUPS)
@@ -151,29 +197,30 @@ class CastDialog(wx.Dialog):
         self.mix_ctrl.SetToolTip('How much of the first voice is in the mix (%)')
         self.pitch_ctrl = wx.SpinCtrlDouble(ed_parent, min=-12, max=12, inc=0.5, initial=0)
         self.pitch_ctrl.SetToolTip('Semitones. Negative = deeper, positive = higher.')
-        self.sample_ctrl = wx.TextCtrl(ed_parent, style=wx.TE_MULTILINE, size=(-1, 44))
-        self.about_ctrl = wx.TextCtrl(ed_parent, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_WORDWRAP,
-                                      size=(-1, 70))
-        self.about_ctrl.SetToolTip('From the online lookup (🌐), if any')
+        self.sample_ctrl = theme.style_input(wx.TextCtrl(ed_parent, style=wx.TE_MULTILINE, size=(-1, 52)))
+        self.about_ctrl = theme.style_input(wx.TextCtrl(
+            ed_parent, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_WORDWRAP, size=(-1, 70)))
+        self.about_ctrl.SetToolTip('From the online lookup, if any')
         say_row = wx.Panel(ed_parent)
+        say_row.SetBackgroundColour(theme.BG_ALT)
         say_sizer = wx.BoxSizer(wx.HORIZONTAL)
         say_row.SetSizer(say_sizer)
-        self.say_ctrl = wx.TextCtrl(say_row)
+        self.say_ctrl = theme.style_input(wx.TextCtrl(say_row))
         self.say_ctrl.SetHint('e.g. SER-say  or  /sˈɜːsi/')
         self.say_ctrl.SetToolTip('How to say this name. Leave empty to let the voice guess.\n'
                                  'Respelling (CAPITALS = stressed part) or IPA between slashes (English voices).')
         self.say_ctrl.Bind(wx.EVT_TEXT, self.on_say_edit)
-        self.hear_name_btn = wx.Button(say_row, label='🔊', style=wx.BU_EXACTFIT)
+        self.hear_name_btn = theme.Button(say_row, '', icon='speaker', size=(36, -1))
         self.hear_name_btn.SetToolTip('Hear the name in this character\'s voice')
         self.hear_name_btn.Bind(wx.EVT_BUTTON, self.on_hear_name)
-        say_sizer.Add(self.say_ctrl, 1, wx.RIGHT, 4)
-        say_sizer.Add(self.hear_name_btn, 0)
+        say_sizer.Add(self.say_ctrl, 1, wx.RIGHT | wx.ALIGN_CENTER_VERTICAL, 6)
+        say_sizer.Add(self.hear_name_btn, 0, wx.ALIGN_CENTER_VERTICAL)
         for label, ctrl in [('Name', self.name_ctrl), ('Say name as', say_row), ('Also called', self.aliases_ctrl),
                             ('Sex', self.sex_ctrl), ('Age', self.age_ctrl), ('Voice', self.voice_ctrl),
                             ('Blend with', self.blend_ctrl), ('% first voice', self.mix_ctrl),
                             ('Pitch', self.pitch_ctrl), ('Preview line', self.sample_ctrl),
                             ('About', self.about_ctrl)]:
-            grid.Add(wx.StaticText(ed_parent, label=label + ':'), 0, wx.ALIGN_CENTER_VERTICAL)
+            grid.Add(theme.label(ed_parent, label, 9, theme.TEXT_MUTED), 0, wx.ALIGN_CENTER_VERTICAL)
             grid.Add(ctrl, 1, wx.EXPAND)
         for ctrl, evt in [(self.name_ctrl, wx.EVT_TEXT), (self.aliases_ctrl, wx.EVT_TEXT),
                           (self.sex_ctrl, wx.EVT_CHOICE), (self.age_ctrl, wx.EVT_CHOICE),
@@ -183,66 +230,76 @@ class CastDialog(wx.Dialog):
             ctrl.Bind(evt, self.on_edit)
 
         btns = wx.BoxSizer(wx.HORIZONTAL)
-        self.preview_btn = wx.Button(ed_parent, label='🔊 Preview')
+        self.preview_btn = theme.Button(ed_parent, 'Preview', icon='speaker')
         self.preview_btn.Bind(wx.EVT_BUTTON, self.on_preview_character)
-        add_btn = wx.Button(ed_parent, label='➕ Add')
+        add_btn = theme.Button(ed_parent, 'Add', icon='plus')
         add_btn.Bind(wx.EVT_BUTTON, self.on_add_character)
-        rm_btn = wx.Button(ed_parent, label='🗑 Remove')
+        rm_btn = theme.Button(ed_parent, 'Remove', kind='danger')
         rm_btn.Bind(wx.EVT_BUTTON, self.on_remove_character)
         for b in (self.preview_btn, add_btn, rm_btn):
-            btns.Add(b, 0, wx.ALL, 3)
-        ed_box.Add(btns, 0, wx.ALL, 3)
-        recast_btn = wx.Button(ed_parent, label='🎲 Re-pick voices for unreviewed characters')
+            btns.Add(b, 0, wx.RIGHT, 8)
+        ed_box.Add(btns, 0, wx.LEFT | wx.RIGHT | wx.TOP, pad)
+        recast_btn = theme.Button(ed_parent, 'Re-pick voices for unreviewed characters', kind='ghost', small=True)
         recast_btn.Bind(wx.EVT_BUTTON, self.on_recast)
-        ed_box.Add(recast_btn, 0, wx.ALL, 3)
+        ed_box.Add(recast_btn, 0, wx.LEFT | wx.TOP | wx.BOTTOM, pad - 4)
+        ed_parent.SetupScrolling(scroll_x=False)
         self.set_editor_enabled(False)
 
         # all pronunciations (character names and any other word: places, houses, ...)
-        pr_box = wx.StaticBoxSizer(wx.VERTICAL, self, 'How names and words are said')
-        root.Add(pr_box, 0, wx.ALL | wx.EXPAND, 5)
-        pr_parent = pr_box.GetStaticBox()
+        root.Add(theme.Divider(self), 0, wx.EXPAND)
+        pr_parent = self
+        pr_box = wx.BoxSizer(wx.VERTICAL)
+        root.Add(pr_box, 0, wx.ALL | wx.EXPAND, pad)
+        pr_box.Add(theme.section_label(self, 'How names and words are said')[0], 0, wx.BOTTOM, 10)
         pr_row = wx.BoxSizer(wx.HORIZONTAL)
         pr_box.Add(pr_row, 1, wx.EXPAND)
-        self.pron_table = wx.ListCtrl(pr_parent, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_SUNKEN,
-                                      size=(-1, 120))
+        self.pron_table = wx.ListCtrl(pr_parent, style=wx.LC_REPORT | wx.LC_SINGLE_SEL | wx.BORDER_NONE,
+                                      size=(-1, 130))
+        theme.style_input(self.pron_table)
         self.pron_table.InsertColumn(0, 'Written')
         self.pron_table.InsertColumn(1, 'Say it as')
         self.pron_table.SetColumnWidth(0, 180)
         self.pron_table.SetColumnWidth(1, 240)
         self.pron_table.Bind(wx.EVT_LIST_ITEM_SELECTED, self.on_pron_selected)
-        pr_row.Add(self.pron_table, 1, wx.ALL | wx.EXPAND, 5)
+        pr_row.Add(self.pron_table, 1, wx.RIGHT | wx.EXPAND, pad)
         pr_ed = wx.BoxSizer(wx.VERTICAL)
-        pr_row.Add(pr_ed, 1, wx.ALL | wx.EXPAND, 5)
-        self.pron_word = wx.TextCtrl(pr_parent)
+        pr_row.Add(pr_ed, 1, wx.EXPAND)
+        self.pron_word = theme.style_input(wx.TextCtrl(pr_parent))
         self.pron_word.SetHint('Written, e.g. Pycelle')
-        self.pron_say = wx.TextCtrl(pr_parent)
+        self.pron_say = theme.style_input(wx.TextCtrl(pr_parent))
         self.pron_say.SetHint('Say as, e.g. PIE-sell   or IPA /pˈaɪsɛl/')
-        pr_ed.Add(self.pron_word, 0, wx.EXPAND | wx.BOTTOM, 4)
-        pr_ed.Add(self.pron_say, 0, wx.EXPAND | wx.BOTTOM, 4)
+        pr_ed.Add(self.pron_word, 0, wx.EXPAND | wx.BOTTOM, 6)
+        pr_ed.Add(self.pron_say, 0, wx.EXPAND | wx.BOTTOM, 8)
         pr_btns = wx.BoxSizer(wx.HORIZONTAL)
-        for label, handler in [('✔ Set', self.on_pron_set), ('🔊 Hear', self.on_pron_hear),
-                               ('🗑 Remove', self.on_pron_remove)]:
-            b = wx.Button(pr_parent, label=label)
+        for label, kind, icon, handler in [('Set', 'secondary', 'check', self.on_pron_set),
+                                           ('Hear', 'secondary', 'speaker', self.on_pron_hear),
+                                           ('Remove', 'danger', None, self.on_pron_remove)]:
+            b = theme.Button(pr_parent, label, kind=kind, icon=icon)
             b.Bind(wx.EVT_BUTTON, handler)
-            pr_btns.Add(b, 0, wx.RIGHT, 4)
+            pr_btns.Add(b, 0, wx.RIGHT, 8)
         pr_ed.Add(pr_btns)
-        pr_ed.Add(wx.StaticText(pr_parent, label='Saved next to the book when you press "Use this cast".\n'
-                                                 'IPA between slashes only works with English (UK/US) voices.'), 0, wx.TOP, 4)
+        pr_ed.Add(theme.label(pr_parent, 'Saved next to the book when you press "Use this cast". '
+                                         'IPA between slashes only works with English (UK/US) voices.',
+                              9, theme.TEXT_DIM), 0, wx.TOP, 8)
 
         # bottom buttons
+        root.Add(theme.Divider(self), 0, wx.EXPAND)
         bottom = wx.BoxSizer(wx.HORIZONTAL)
-        for label, handler in [('📂 Load cast…', self.on_load), ('💾 Save cast…', self.on_save)]:
-            b = wx.Button(self, label=label)
+        for label, handler in [('Load cast…', self.on_load), ('Save cast…', self.on_save)]:
+            b = theme.Button(self, label, kind='ghost')
             b.Bind(wx.EVT_BUTTON, handler)
-            bottom.Add(b, 0, wx.ALL, 5)
+            bottom.Add(b, 0, wx.RIGHT, 4)
         bottom.AddStretchSpacer()
-        off_btn = wx.Button(self, label='Turn off character voices')
+        off_btn = theme.Button(self, 'Turn off character voices')
         off_btn.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_NO))
-        ok_btn = wx.Button(self, wx.ID_OK, label='✅ Use this cast')
-        cancel_btn = wx.Button(self, wx.ID_CANCEL, label='Cancel')
+        cancel_btn = theme.Button(self, 'Cancel', id=wx.ID_CANCEL)
+        cancel_btn.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_CANCEL))
+        ok_btn = theme.Button(self, 'Use this cast', kind='primary', id=wx.ID_OK)
+        ok_btn.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_OK))
         for b in (off_btn, cancel_btn, ok_btn):
-            bottom.Add(b, 0, wx.ALL, 5)
-        root.Add(bottom, 0, wx.EXPAND)
+            bottom.Add(b, 0, wx.LEFT, 8)
+        root.Add(bottom, 0, wx.EXPAND | wx.ALL, pad)
+        theme.colourise(self, theme.BG)
 
     # ------------------------------------------------------------------ tables
     def refresh_table(self, select_name=None):
@@ -250,7 +307,7 @@ class CastDialog(wx.Dialog):
         self.rows = list(self.casting.characters.values())
         for c in self.rows:
             self.table.Append([c.name, str(c.mentions), str(c.lines), c.display_sex(), c.display_age(),
-                               describe_voice(self.casting, c)])
+                               voice_names(describe_voice(self.casting, c))])
         if select_name:
             for i, c in enumerate(self.rows):
                 if c.name == select_name:
@@ -262,7 +319,7 @@ class CastDialog(wx.Dialog):
             return
         i = self.rows.index(c)
         for col, val in enumerate([c.name, str(c.mentions), str(c.lines), c.display_sex(), c.display_age(),
-                                   describe_voice(self.casting, c)]):
+                                   voice_names(describe_voice(self.casting, c))]):
             self.table.SetItem(i, col, val)
 
     def refresh_pron_table(self, select_word=None):
@@ -382,13 +439,13 @@ class CastDialog(wx.Dialog):
         self.set_editor_enabled(False)
         self.refresh_table()
         if not new.characters:
-            wx.MessageBox('No characters found. You can add them by hand with ➕ Add.', 'Scan finished')
+            wx.MessageBox('No characters found. You can add them by hand with Add.', 'Scan finished')
 
     def on_lookup(self, event):
         from audiblez import online
         texts = self.get_texts()
         if not self.casting.characters:
-            wx.MessageBox('Scan the book first (🔍), then look the characters up.', 'Nothing to look up')
+            wx.MessageBox('Scan the book first, then look the characters up.', 'Nothing to look up')
             return
         cached = online.load_cache(self.book_path) if self.book_path else None
         dlg = LookupDialog(self, self.book_info, cached)
@@ -538,10 +595,10 @@ class CastDialog(wx.Dialog):
             return
         voice, pitch = self.casting.voice_for(c)
         self.preview_btn.Disable()
-        self.preview_btn.SetLabel('⏳')
+        self.preview_btn.SetLabel('Playing…')
 
         def done():
-            self.preview_btn.SetLabel('🔊 Preview')
+            self.preview_btn.SetLabel('Preview')
             self.preview_btn.Enable()
         play_preview(self.sample_ctrl.GetValue(), voice, pitch, self.speed, self.pronunciations, done)
 
@@ -576,37 +633,46 @@ class LookupDialog(wx.Dialog):
 
     def __init__(self, parent, info, cached):
         super().__init__(parent, title='Look up characters online')
+        self.SetBackgroundColour(theme.BG)
+        pad = theme.PAD
         sizer = wx.BoxSizer(wx.VERTICAL)
         self.SetSizer(sizer)
-        sizer.Add(wx.StaticText(self, label=(
+        sizer.Add(theme.label(self, 'Look up characters online', 13, weight=wx.FONTWEIGHT_MEDIUM), 0,
+                  wx.LEFT | wx.RIGHT | wx.TOP, pad)
+        sizer.Add(theme.label(self, (
             'Searches a fan wiki for the book or series (Fandom) and Wikipedia\'s character lists.\n'
-            'Only the book title, series, author and character names are sent.')), 0, wx.ALL, 8)
-        grid = wx.FlexGridSizer(cols=2, vgap=6, hgap=6)
+            'Only the book title, series, author and character names are sent.'), 9, theme.TEXT_MUTED),
+            0, wx.ALL, pad)
+        grid = wx.FlexGridSizer(cols=2, vgap=8, hgap=12)
         grid.AddGrowableCol(1)
-        self.title_ctrl = wx.TextCtrl(self, value=info.get('title', ''), size=(360, -1))
-        self.series_ctrl = wx.TextCtrl(self, value=info.get('series', ''))
+        self.title_ctrl = theme.style_input(wx.TextCtrl(self, value=info.get('title', ''), size=(380, -1)))
+        self.series_ctrl = theme.style_input(wx.TextCtrl(self, value=info.get('series', '')))
         self.series_ctrl.SetHint('e.g. A Song of Ice and Fire (helps find the wiki)')
-        self.author_ctrl = wx.TextCtrl(self, value=info.get('author', ''))
-        self.wiki_ctrl = wx.TextCtrl(self, value=(cached or {}).get('wiki') or '')
+        self.author_ctrl = theme.style_input(wx.TextCtrl(self, value=info.get('author', '')))
+        self.wiki_ctrl = theme.style_input(wx.TextCtrl(self, value=(cached or {}).get('wiki') or ''))
         self.wiki_ctrl.SetHint('optional, e.g. iceandfire.fandom.com')
         for label, ctrl in [('Title', self.title_ctrl), ('Series', self.series_ctrl),
                             ('Author', self.author_ctrl), ('Wiki', self.wiki_ctrl)]:
-            grid.Add(wx.StaticText(self, label=label + ':'), 0, wx.ALIGN_CENTER_VERTICAL)
+            grid.Add(theme.label(self, label, 9, theme.TEXT_MUTED), 0, wx.ALIGN_CENTER_VERTICAL)
             grid.Add(ctrl, 1, wx.EXPAND)
-        sizer.Add(grid, 0, wx.ALL | wx.EXPAND, 8)
+        sizer.Add(grid, 0, wx.LEFT | wx.RIGHT | wx.EXPAND, pad)
         self.refresh_ctrl = wx.CheckBox(self, label='Search again (ignore saved results)')
+        self.refresh_ctrl.SetForegroundColour(theme.TEXT)
         if cached:
             self.refresh_ctrl.SetLabel(f"Search again (saved results from {cached.get('fetched', 'earlier')})")
         else:
             self.refresh_ctrl.Hide()
-        sizer.Add(self.refresh_ctrl, 0, wx.ALL, 8)
-        btns = wx.StdDialogButtonSizer()
-        ok = wx.Button(self, wx.ID_OK, label='🌐 Look up')
-        ok.SetDefault()
-        btns.AddButton(ok)
-        btns.AddButton(wx.Button(self, wx.ID_CANCEL, label='Cancel'))
-        btns.Realize()
-        sizer.Add(btns, 0, wx.ALL | wx.EXPAND, 8)
+        sizer.Add(self.refresh_ctrl, 0, wx.LEFT | wx.RIGHT | wx.TOP, pad)
+        sizer.Add(theme.Divider(self), 0, wx.EXPAND | wx.TOP, pad)
+        btns = wx.BoxSizer(wx.HORIZONTAL)
+        btns.AddStretchSpacer()
+        cancel = theme.Button(self, 'Cancel', id=wx.ID_CANCEL)
+        cancel.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_CANCEL))
+        ok = theme.Button(self, 'Look up', kind='primary', id=wx.ID_OK, icon='search')
+        ok.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_OK))
+        btns.Add(cancel, 0, wx.RIGHT, 8)
+        btns.Add(ok, 0)
+        sizer.Add(btns, 0, wx.ALL | wx.EXPAND, pad)
         self.Fit()
         self.CentreOnParent()
 

@@ -572,6 +572,61 @@ def find_document_chapters_and_extract_texts(book):
     return document_chapters
 
 
+def find_chapter_titles(book, document_chapters):
+    """Give each chapter a human title in chapter.display_title (or '' when none is found).
+    Uses the book's table of contents first, then the chapter's first h1-h3 heading,
+    then a short first line of text (many books start a chapter with just 'BRIENNE')."""
+    def strip_href(href):
+        return (href or '').split('#', 1)[0]
+
+    toc = {}
+
+    def walk(entries):
+        for entry in entries:
+            if isinstance(entry, (tuple, list)) and len(entry) == 2:
+                section, children = entry
+                href = strip_href(getattr(section, 'href', ''))
+                if href and getattr(section, 'title', None):
+                    toc.setdefault(href, section.title)
+                walk(children)
+            else:
+                href = strip_href(getattr(entry, 'href', ''))
+                if href and getattr(entry, 'title', None):
+                    toc.setdefault(href, entry.title)
+
+    try:
+        walk(book.toc or [])
+    except Exception:
+        traceback.print_exc()
+
+    def lookup(name):
+        if name in toc:
+            return toc[name]
+        for href, title in toc.items():  # hrefs are relative to the nav file; compare file names
+            if href.endswith('/' + name) or name.endswith('/' + href) or os.path.basename(href) == os.path.basename(name):
+                return title
+        return ''
+
+    for c in document_chapters:
+        title = lookup(c.get_name()).strip()
+        if not title:
+            try:
+                soup = BeautifulSoup(c.get_body_content(), features='lxml')
+                h = soup.find(['h1', 'h2', 'h3'])
+                title = h.get_text(' ', strip=True) if h else ''
+            except Exception:
+                title = ''
+        if not title:
+            first = c.extracted_text.strip().split('\n', 1)[0].strip().rstrip('.')
+            if 0 < len(first) <= 40 and len(first.split()) <= 6:
+                title = first
+        title = ' '.join(title.split())
+        if title.isupper() and len(title) > 3:
+            title = title.title()
+        c.display_title = title[:80]
+    return document_chapters
+
+
 def is_chapter(c):
     name = c.get_name().lower()
     has_min_len = len(c.extracted_text) > 100
