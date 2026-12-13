@@ -183,6 +183,15 @@ class ChapterList(wx.VListBox):
         dc.DestroyClippingRegion()
 
 
+def default_output_folder(book_path):
+    """Save the audiobook next to the epub, unless that folder can't be written to."""
+    if book_path:
+        folder = os.path.dirname(os.path.abspath(book_path))
+        if os.access(folder, os.W_OK):
+            return folder
+    return os.path.abspath('.')
+
+
 class MainWindow(wx.Frame):
     def __init__(self, parent, title):
         screen_width, screen_h = wx.GetDisplaySize()
@@ -460,7 +469,7 @@ class MainWindow(wx.Frame):
             engine_col.Add(enable_gpu, 0, wx.TOP, 4)
         grid.Add(engine_col, 0)
         out_row = wx.BoxSizer(wx.HORIZONTAL)
-        self.output_folder_text_ctrl = wx.TextCtrl(panel, value=os.path.abspath('.'), style=wx.TE_READONLY)
+        self.output_folder_text_ctrl = wx.TextCtrl(panel, value=default_output_folder(None), style=wx.TE_READONLY)
         theme.style_input(self.output_folder_text_ctrl)
         self.output_folder_text_ctrl.SetFont(theme.font(9, mono=True))
         self.output_folder_text_ctrl.SetMinSize((120, 34))
@@ -722,6 +731,7 @@ class MainWindow(wx.Frame):
             self.left_sizer.Add(self.create_book_view(self.left_panel), 1, wx.EXPAND)
             self.show_cover(book, find_cover)
             self.update_header()
+            self.output_folder_text_ctrl.SetValue(default_output_folder(file_path))
             self.pronunciations_card.SetSubtitle(self.pronunciations_card_subtitle())
             self.update_characters_status()
             self.progress_bar.SetValue(0)
