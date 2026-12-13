@@ -673,7 +673,6 @@ class LookupDialog(wx.Dialog):
         btns.Add(cancel, 0, wx.RIGHT, 8)
         btns.Add(ok, 0)
         sizer.Add(btns, 0, wx.ALL | wx.EXPAND, pad)
-        self.title_ctrl.Bind(wx.EVT_TEXT_ENTER, lambda e: self.EndModal(wx.ID_OK))
         self.Fit()
         self.CentreOnParent()
 

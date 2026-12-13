@@ -731,11 +731,13 @@ class MainWindow(wx.Frame):
             self.update_controls()
             index = self.document_chapters.index(self.selected_chapter)
             self.table.SetSelection(index)
-            self.on_chapter_selected(index)
             self.left_panel.Layout()
             self.Layout()
         finally:
             self.Thaw()
+        # Fill the text view only once it is shown: replacing a GtkTextView's text while the
+        # window is frozen can trip a GTK assertion (gtktextbtree.c) and abort.
+        wx.CallAfter(self.on_chapter_selected, index)
 
         saved = session.load(file_path)
         if saved:
