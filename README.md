@@ -26,6 +26,8 @@ Upstream's own documentation follows below the fork notes.
 - **Name pronunciations.** A per-book list (`Name = sounds like`) fixes how names are said, editable
   in the GUI with a 🔊 button to hear each one in that character's voice
   ([details](#custom-name-pronunciations)).
+- **Saved next to the book.** The audiobook and its chapter files go in the folder the epub was
+  opened from, unless you pick another folder (GUI) or pass `-o` (command line).
 - **UK English by default.** The GUI starts with a British narrator (`bf_emma`).
 - **Linux AppImage.** One download with everything bundled, see below.
 - **Updates.** **Help → Check for updates** looks at this fork's releases, and the GUI also checks
@@ -236,6 +238,7 @@ options:
                             (default: <book>.pronunciations.txt next to the epub)
   -o FOLDER, --output FOLDER
                             Output folder for the audiobook and temporary files
+                            (default: the folder the epub is in)
   --scan                    Scan the book for characters, guess sex and age,
                             auto-assign voices, write <book>.cast.json and exit
   --single-voice            With --scan or --cast auto: use the narrator voice for
