@@ -566,7 +566,8 @@ class MainWindow(wx.Frame):
 
     def on_core_progress(self, event):
         self.progress_bar.SetValue(event.stats.progress)
-        self.progress_bar_label.SetLabel(f"Synthesis Progress: {event.stats.progress}%")
+        stage = getattr(event.stats, 'stage', 'Synthesis')  # 'Creating M4B' during the final step
+        self.progress_bar_label.SetLabel(f"{stage} Progress: {event.stats.progress}%")
         eta = str(event.stats.eta)
         if eta.startswith('00d '):
             eta = eta[4:]
