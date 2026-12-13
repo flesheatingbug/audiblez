@@ -54,5 +54,22 @@ class ProgressTest(unittest.TestCase):
         self.assertIn('-progress', popen.call_args[0][0])
 
 
+class ChapterFolderTest(unittest.TestCase):
+    def test_folder_and_legacy_move(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            folder = core.chapter_folder(d, '/books/A Feast for Crows.epub')
+            self.assertEqual(folder, Path(d) / 'A Feast for Crows chapters')
+            folder.mkdir()
+            old = Path(d) / 'x_chapter_1.wav'
+            old.write_bytes(b'data')
+            (Path(d) / 'x_chapter_1.parts').mkdir()
+            core._adopt_legacy_files(old, folder / old.name)
+            self.assertTrue((folder / 'x_chapter_1.wav').exists())
+            self.assertTrue((folder / 'x_chapter_1.parts').is_dir())
+            self.assertFalse(old.exists())
+
+
 if __name__ == '__main__':
     unittest.main()

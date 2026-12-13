@@ -141,6 +141,9 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
         Path(output_folder).mkdir(parents=True, exist_ok=True)
 
     filename = Path(file_path).name
+    # Chapter wavs and other working files go in a subfolder; the .m4b goes in output_folder.
+    work_folder = chapter_folder(output_folder, file_path)
+    work_folder.mkdir(parents=True, exist_ok=True)
 
     extension = '.epub'
     book = epub.read_epub(file_path)
@@ -189,7 +192,9 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
         text = chapter.extracted_text
         xhtml_file_name = chapter.get_name().replace(' ', '_').replace('/', '_').replace('\\', '_')
         voice_tag = f'{voice}_cast' if casting else voice
-        chapter_wav_path = Path(output_folder) / filename.replace(extension, f'_chapter_{i}_{voice_tag}_{xhtml_file_name}.wav')
+        wav_name = filename.replace(extension, f'_chapter_{i}_{voice_tag}_{xhtml_file_name}.wav')
+        chapter_wav_path = work_folder / wav_name
+        _adopt_legacy_files(Path(output_folder) / wav_name, chapter_wav_path)
         chapter_wav_files.append(chapter_wav_path)
         if is_usable_wav(chapter_wav_path):
             print(f'File for chapter {i} already exists. Skipping')
@@ -218,7 +223,7 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
                     pronunciations=pronunciations, store=store)
         except (SynthesisStopped, KeyboardInterrupt):
             print(f'\nPaused in chapter {i}. Finished chapters and the part of this chapter done so far '
-                  f'are saved in {output_folder}. Start again with the same settings to resume.')
+                  f'are saved in {work_folder}. Start again with the same settings to resume.')
             if post_event: post_event('CORE_STOPPED', chapter_index=chapter.chapter_index)
             return 'stopped'
         if audio_segments:
@@ -244,8 +249,9 @@ def main(file_path, voice, pick_manually, speed, output_folder='.',
     chapter_wav_files = [p for p in chapter_wav_files if p not in empty]
 
     if has_ffmpeg and chapter_wav_files:
-        create_index_file(title, creator, chapter_wav_files, output_folder)
-        create_m4b(chapter_wav_files, filename, cover_image, output_folder, post_event=post_event)
+        create_index_file(title, creator, chapter_wav_files, work_folder)
+        create_m4b(chapter_wav_files, filename, cover_image, output_folder, post_event=post_event,
+                   work_folder=work_folder)
     if post_event: post_event('CORE_FINISHED')
     return 'finished'
 
@@ -693,6 +699,22 @@ def aac_encoder():
     return 'libfdk_aac' if 'libfdk_aac' in out else 'aac'
 
 
+def chapter_folder(output_folder, book_path):
+    """Where a book's chapter .wav files (and resume data) go: '<output>/<book> chapters'."""
+    return Path(output_folder) / f'{Path(book_path).stem} chapters'
+
+
+def _adopt_legacy_files(old_wav, new_wav):
+    """Older versions kept chapter wavs next to the .m4b: move them (and resume data) in."""
+    for old, new in [(old_wav, new_wav),
+                     (Path(str(old_wav)[:-4] + '.parts'), Path(str(new_wav)[:-4] + '.parts'))]:
+        if old.exists() and not new.exists():
+            try:
+                shutil.move(str(old), str(new))
+            except OSError:
+                pass
+
+
 def wav_list_file(chapter_files, output_folder, filename):
     wav_list_txt = Path(output_folder) / filename.replace('.epub', '_wav_list.txt')
     with open(wav_list_txt, 'w', encoding='utf-8') as f:
@@ -729,16 +751,17 @@ def run_ffmpeg_with_progress(args, total_seconds, on_progress=None):
     return proc.wait()
 
 
-def create_m4b(chapter_files, filename, cover_image, output_folder, post_event=None):
+def create_m4b(chapter_files, filename, cover_image, output_folder, post_event=None, work_folder=None):
     """Join the chapter wavs, encode to AAC and add chapters + cover in one ffmpeg pass."""
+    work_folder = Path(work_folder or output_folder)
     final_filename = Path(output_folder) / filename.replace('.epub', '.m4b')
-    chapters_txt_path = Path(output_folder) / "chapters.txt"
-    wav_list_txt = wav_list_file(chapter_files, output_folder, filename)
+    chapters_txt_path = work_folder / "chapters.txt"
+    wav_list_txt = wav_list_file(chapter_files, work_folder, filename)
     print('Creating M4B file...')
 
     cover_image_args = []
     if cover_image:
-        cover_file_path = Path(output_folder) / 'cover'
+        cover_file_path = work_folder / 'cover'
         with open(cover_file_path, 'wb') as f:
             f.write(cover_image)
         cover_image_args = ['-i', f'{cover_file_path}']
